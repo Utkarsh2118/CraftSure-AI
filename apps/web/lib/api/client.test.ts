@@ -99,7 +99,27 @@ describe('Web API Client (apps/web/lib/api/client)', () => {
   });
 
   describe('Artisans API Client Integration', () => {
-    it('registers a new artisan with decoupled state machines', async () => {
+    it('submits application to POST /api/artisans/apply with authorization token', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          data: {
+            id: '11111111-1111-4111-8111-111111111111',
+            userId: 'user-01',
+            shopName: 'Awadh Chikan Shilpkar',
+            districtId: 'dist-lucknow',
+            location: { city: 'Lucknow', state: 'Uttar Pradesh' },
+            craftSpecializations: ['lucknow-chikankari'],
+            approvalStatus: 'pending',
+            verificationTier: 'identity_verified',
+            giAuthorizationStatus: 'submitted_for_review',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+        }),
+      } as Response);
+
       const payload = {
         shopName: 'Awadh Chikan Shilpkar',
         districtSlug: 'lucknow',
@@ -109,59 +129,61 @@ describe('Web API Client (apps/web/lib/api/client)', () => {
         giAuthorizedUserNumber: 'GI/AU/9999/01',
       };
 
-      const artisan = await api.registerArtisan(payload);
-      expect(artisan).toBeDefined();
-      expect(artisan.shopName).toBe('Awadh Chikan Shilpkar');
-      expect(artisan.approvalStatus).toBe('pending');
-      expect(artisan.verificationTier).toBe('identity_verified');
-      expect(artisan.giAuthorizationStatus).toBe('submitted_for_review');
-    });
-
-    it('defaults unverified tier when no Pehchan card is provided', async () => {
-      const payload = {
-        shopName: 'New Potter Workshop',
-        districtSlug: 'gorakhpur',
-        craftSpecialization: 'gorakhpur-terracotta',
-      };
-
-      const artisan = await api.registerArtisan(payload);
-      expect(artisan.verificationTier).toBe('unverified');
-      expect(artisan.giAuthorizationStatus).toBe('none');
-    });
-
-    it('submits application to POST /api/artisans/apply', async () => {
-      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          ok: true,
-          data: {
-            id: 'artisan-live-01',
-            userId: 'user-01',
-            shopName: 'Live Test Shop',
-            districtId: 'dist-lucknow',
-            location: { city: 'Lucknow', state: 'Uttar Pradesh' },
-            craftSpecializations: ['lucknow-chikankari'],
-            approvalStatus: 'pending',
-            verificationTier: 'unverified',
-            giAuthorizationStatus: 'none',
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          },
-        }),
-      } as Response);
-
-      await api.registerArtisan({
-        shopName: 'Live Test Shop',
-        districtSlug: 'lucknow',
-        craftSpecialization: 'lucknow-chikankari',
-      });
-
+      const artisan = await api.registerArtisan(payload, 'jwt-token-01');
       expect(fetchSpy).toHaveBeenCalledWith(
         expect.stringContaining('/artisans/apply'),
         expect.objectContaining({
           method: 'POST',
+          headers: expect.objectContaining({
+            Authorization: 'Bearer jwt-token-01',
+          }),
         }),
       );
+      expect(artisan.approvalStatus).toBe('pending');
+      expect(artisan.verificationTier).toBe('identity_verified');
+    });
+
+    it('preserves 409 Conflict ApiClientError for duplicate artisan application without fallback', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: false,
+        status: 409,
+        statusText: 'Conflict',
+        json: async () => ({
+          ok: false,
+          error: {
+            code: 'DUPLICATE_APPLICATION',
+            message: 'An artisan application has already been submitted for this account.',
+          },
+        }),
+      } as Response);
+
+      await expect(
+        api.registerArtisan(
+          {
+            shopName: 'Duplicate Studio',
+            districtSlug: 'lucknow',
+            craftSpecialization: 'lucknow-chikankari',
+          },
+          'jwt-token-01',
+        ),
+      ).rejects.toMatchObject({
+        status: 409,
+        code: 'DUPLICATE_APPLICATION',
+      });
+    });
+
+    it('throws ApiClientError on network failure for registerArtisan instead of returning mock profile', async () => {
+      vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('Network down'));
+
+      await expect(
+        api.registerArtisan({
+          shopName: 'Offline Test Shop',
+          districtSlug: 'lucknow',
+          craftSpecialization: 'lucknow-chikankari',
+        }),
+      ).rejects.toMatchObject({
+        code: 'NETWORK_ERROR',
+      });
     });
 
     it('throws ApiClientError when backend rejects invalid artisan application', async () => {
@@ -183,16 +205,46 @@ describe('Web API Client (apps/web/lib/api/client)', () => {
         }),
       ).rejects.toThrow(ApiClientError);
     });
+
+    it('fetches authenticated user artisan profile via GET /api/artisans/me', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ ok: true, data: null }),
+      } as Response);
+
+      const profile = await api.getMyArtisanProfile('jwt-buyer');
+      expect(profile).toBeNull();
+    });
   });
 
   describe('Admin Console & Audit Trail Integration', () => {
     it('fetches admin verification queue with authorization token', async () => {
-      const verifications = await api.getAdminVerifications('demo-store-admin');
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          data: [
+            {
+              id: '11111111-1111-4111-8111-111111111111',
+              userId: '22222222-2222-4222-8222-222222222222',
+              shopName: 'Awadh Heritage Crafts',
+              districtId: 'dist-lucknow',
+              location: { city: 'Lucknow', state: 'Uttar Pradesh' },
+              craftSpecializations: ['lucknow-chikankari'],
+              approvalStatus: 'pending',
+              verificationTier: 'identity_verified',
+              giAuthorizationStatus: 'submitted_for_review',
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            },
+          ],
+        }),
+      } as Response);
+
+      const verifications = await api.getAdminVerifications('jwt-store-admin');
       expect(Array.isArray(verifications)).toBe(true);
-      expect(verifications.length).toBeGreaterThan(0);
-      expect(verifications[0]).toHaveProperty('approvalStatus');
-      expect(verifications[0]).toHaveProperty('verificationTier');
-      expect(verifications[0]).toHaveProperty('giAuthorizationStatus');
+      expect(verifications).toHaveLength(1);
+      expect(verifications[0]).toHaveProperty('approvalStatus', 'pending');
     });
 
     it('updates verification decision with audit note via POST /verifications/:id/decision', async () => {
@@ -201,41 +253,81 @@ describe('Web API Client (apps/web/lib/api/client)', () => {
         json: async () => ({
           ok: true,
           data: {
-            id: 'artisan-lucknow-01',
-            userId: 'user-artisan-lko',
-            shopName: 'Awadh Heritage Crafts',
-            districtId: 'dist-lucknow',
-            location: { city: 'Lucknow', state: 'Uttar Pradesh' },
-            craftSpecializations: ['lucknow-chikankari'],
-            approvalStatus: 'approved',
-            verificationTier: 'master_craftsperson',
-            giAuthorizationStatus: 'gi_authorized_user',
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            artisan: {
+              id: '11111111-1111-4111-8111-111111111111',
+              userId: 'user-artisan-lko',
+              shopName: 'Awadh Heritage Crafts',
+              districtId: 'dist-lucknow',
+              location: { city: 'Lucknow', state: 'Uttar Pradesh' },
+              craftSpecializations: ['lucknow-chikankari'],
+              approvalStatus: 'approved',
+              verificationTier: 'master_craftsperson',
+              giAuthorizationStatus: 'gi_authorized_user',
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            },
           },
         }),
       } as Response);
 
       const updated = await api.updateVerificationDecision(
-        'artisan-lucknow-01',
+        '11111111-1111-4111-8111-111111111111',
         {
           approvalStatus: 'approved',
           verificationTier: 'master_craftsperson',
           approvalNote: 'Approved after verifying state award certificate.',
         },
-        'demo-store-admin',
+        'jwt-store-admin',
       );
 
       expect(fetchSpy).toHaveBeenCalledWith(
-        expect.stringContaining('/admin/verifications/artisan-lucknow-01/decision'),
+        expect.stringContaining('/admin/verifications/11111111-1111-4111-8111-111111111111/decision'),
         expect.objectContaining({
           method: 'POST',
           headers: expect.objectContaining({
-            Authorization: 'Bearer demo-store-admin',
+            Authorization: 'Bearer jwt-store-admin',
           }),
         }),
       );
       expect(updated.approvalStatus).toBe('approved');
+    });
+
+    it('throws ApiClientError on 404, 500, and timeout for admin endpoints without mock fallback', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        json: async () => ({
+          ok: false,
+          error: { code: 'ARTISAN_NOT_FOUND', message: 'Not found' },
+        }),
+      } as Response);
+
+      await expect(
+        api.updateVerificationDecision('missing-id', { approvalStatus: 'approved' }, 'jwt-admin'),
+      ).rejects.toMatchObject({ status: 404, code: 'ARTISAN_NOT_FOUND' });
+
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        json: async () => ({
+          ok: false,
+          error: { code: 'DATABASE_ERROR', message: 'DB error' },
+        }),
+      } as Response);
+
+      await expect(api.getAdminVerifications('jwt-admin')).rejects.toMatchObject({
+        status: 500,
+        code: 'DATABASE_ERROR',
+      });
+
+      const abortErr = new Error('Aborted');
+      abortErr.name = 'AbortError';
+      vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(abortErr);
+
+      await expect(api.getAdminAuditLogs('jwt-platform-admin')).rejects.toMatchObject({
+        status: 504,
+        code: 'TIMEOUT_ERROR',
+      });
     });
 
     it('throws ApiClientError when admin access is unauthorized (401)', async () => {
@@ -266,23 +358,72 @@ describe('Web API Client (apps/web/lib/api/client)', () => {
       await expect(api.getAdminAuditLogs('demo-buyer')).rejects.toThrow(ApiClientError);
     });
 
-    it('retrieves admin audit log entries', async () => {
-      const logs = await api.getAdminAuditLogs('demo-store-admin');
+    it('retrieves admin audit log entries for platform_admin', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          data: [
+            {
+              id: 'log-01',
+              actorId: 'admin-uuid',
+              action: 'UPDATE_ARTISAN_VERIFICATION',
+              targetEntity: 'artisan_profile',
+              targetId: 'profile-uuid',
+              previousState: { approvalStatus: 'pending' },
+              newState: { approvalStatus: 'approved' },
+              timestamp: new Date().toISOString(),
+            },
+          ],
+        }),
+      } as Response);
+
+      const logs = await api.getAdminAuditLogs('jwt-platform-admin');
       expect(Array.isArray(logs)).toBe(true);
-      expect(logs.length).toBeGreaterThan(0);
-      expect(logs[0]).toHaveProperty('actorId');
-      expect(logs[0]).toHaveProperty('action');
+      expect(logs[0]).toHaveProperty('actorId', 'admin-uuid');
+      expect(logs[0]).toHaveProperty('action', 'UPDATE_ARTISAN_VERIFICATION');
     });
   });
 
   describe('Auth Client Integration', () => {
-    it('provides user profile for authenticated session', async () => {
-      const user = await api.getCurrentUser('demo-buyer');
-      expect(user).toBeDefined();
-      expect(user.role).toBe('buyer');
+    it('provides user profile from /api/auth/me for authenticated session', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          data: {
+            id: 'usr-1',
+            email: 'admin@craftsure.ai',
+            role: 'platform_admin',
+            displayName: 'Platform Admin',
+            avatarUrl: null,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+        }),
+      } as Response);
+
+      const user = await api.getCurrentUser('jwt-admin');
+      expect(user.role).toBe('platform_admin');
     });
 
-    it('issues deterministic demo login payload', async () => {
+    it('throws ApiClientError on /api/auth/me failure (500 / timeout) without silently returning a buyer profile', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        json: async () => ({
+          ok: false,
+          error: { code: 'DATABASE_ERROR', message: 'DB failure' },
+        }),
+      } as Response);
+
+      await expect(api.getCurrentUser('jwt-admin')).rejects.toMatchObject({
+        status: 500,
+        code: 'DATABASE_ERROR',
+      });
+    });
+
+    it('issues deterministic demo login payload only in test mode', async () => {
       const login = await api.demoLogin('store_admin');
       expect(login.token).toBe('demo-store-admin');
       expect(login.user.role).toBe('store_admin');

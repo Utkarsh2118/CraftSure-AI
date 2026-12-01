@@ -5,20 +5,25 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { Sparkles, AlertCircle, ArrowRight } from 'lucide-react';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
-import { api } from '@/lib/api/client';
+import { useAuth } from '@/lib/auth/AuthContext';
+import { resolvePostAuthRoute } from '@/lib/auth/routing';
 import { Header } from '@/components/layout/Header/Header';
 import styles from './page.module.css';
 
 function CallbackHandler() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { syncSessionProfile } = useAuth();
   const oauthError = searchParams.get('error');
   const errorDescription = searchParams.get('error_description');
+  const supabaseAvailable = typeof window === 'undefined' || !!getSupabaseBrowserClient();
   const initialError = oauthError
     ? errorDescription || 'Google authentication was not completed. Please try signing in again.'
-    : null;
+    : !supabaseAvailable
+      ? 'Authentication service is not configured. Please ensure Supabase environment variables are set.'
+      : null;
 
-  const [statusMessage, setStatusMessage] = useState('Verifying your Google session...');
+  const [statusMessage, setStatusMessage] = useState('Verifying your authentication session...');
   const [errorMessage, setErrorMessage] = useState<string | null>(initialError);
 
   useEffect(() => {
@@ -26,19 +31,50 @@ function CallbackHandler() {
       return;
     }
 
-    const returnUrl = searchParams.get('returnUrl') || '/browse';
+    const rawReturnUrl = searchParams.get('returnUrl');
     const supabase = getSupabaseBrowserClient();
     if (!supabase) {
-      // Offline fallback: navigate safely to returnUrl
-      router.replace(returnUrl);
       return;
     }
 
     let isMounted = true;
+    let settled = false;
+
+    async function completeRedirect(accessToken: string, eventType?: string) {
+      if (settled || !isMounted) return;
+      settled = true;
+
+      // Preserve Supabase password reset recovery flow
+      if (eventType === 'PASSWORD_RECOVERY' || rawReturnUrl === '/auth/reset-password') {
+        setStatusMessage('Recovery session verified! Redirecting to reset password...');
+        router.replace('/auth/reset-password');
+        return;
+      }
+
+      setStatusMessage('Verifying account role and permissions...');
+      const synced = await syncSessionProfile(accessToken);
+      if (!isMounted) return;
+
+      if (!synced) {
+        setErrorMessage(
+          'Authentication succeeded, but we could not verify your account profile with the server. Please try signing in again.',
+        );
+        return;
+      }
+
+      const targetRoute = resolvePostAuthRoute({
+        role: synced.profile.role,
+        artisanStatus: synced.artisanProfile?.approvalStatus ?? null,
+        returnUrl: rawReturnUrl,
+      });
+
+      setStatusMessage('Authentication verified! Redirecting to CraftSure AI...');
+      router.replace(targetRoute);
+    }
 
     async function processAuth() {
       try {
-        setStatusMessage('Establishing secure artisan marketplace session...');
+        setStatusMessage('Establishing secure CraftSure AI session...');
         const { data, error: sessionError } = await supabase!.auth.getSession();
 
         if (sessionError) {
@@ -47,41 +83,30 @@ function CallbackHandler() {
         }
 
         if (data.session?.access_token) {
-          try {
-            // Lazy provision and verify user role in backend database
-            await api.getCurrentUser(data.session.access_token);
-          } catch {
-            // Backend offline resilience - continue with authenticated Supabase session
-          }
-
-          if (isMounted) {
-            setStatusMessage('Authentication verified! Redirecting to CraftSure AI...');
-            router.replace(returnUrl);
-          }
+          await completeRedirect(data.session.access_token);
         } else {
           // If session is still propagating, listen for state change event
           const {
             data: { subscription },
           } = supabase!.auth.onAuthStateChange(async (event, newSession) => {
-            if (event === 'SIGNED_IN' && newSession?.access_token) {
-              try {
-                await api.getCurrentUser(newSession.access_token);
-              } catch {
-                // Resilience
-              }
+            if (
+              (event === 'SIGNED_IN' || event === 'PASSWORD_RECOVERY') &&
+              newSession?.access_token
+            ) {
               subscription.unsubscribe();
-              if (isMounted) {
-                router.replace(returnUrl);
-              }
+              await completeRedirect(newSession.access_token, event);
             }
           });
 
-          // Timeout fallback in case of stalled redirect
+          // Fail safely if no session arrives within timeout rather than blindly redirecting
           setTimeout(() => {
-            if (isMounted) {
-              router.replace(returnUrl);
+            subscription.unsubscribe();
+            if (isMounted && !settled) {
+              setErrorMessage(
+                'Your authentication session could not be verified or has expired. Please try signing in again.',
+              );
             }
-          }, 3000);
+          }, 5000);
         }
       } catch (err) {
         if (isMounted) {
@@ -97,7 +122,7 @@ function CallbackHandler() {
     return () => {
       isMounted = false;
     };
-  }, [initialError, router, searchParams]);
+  }, [initialError, router, searchParams, syncSessionProfile]);
 
   return (
     <div className={styles.card}>
@@ -107,7 +132,7 @@ function CallbackHandler() {
             <AlertCircle size={36} />
           </div>
           <span className={styles.eyebrow}>AUTHENTICATION FAILED</span>
-          <h1 className={styles.title}>Could not complete Google Sign-In</h1>
+          <h1 className={styles.title}>Could not complete Sign-In</h1>
           <p className={styles.description}>{errorMessage}</p>
 
           <Link href="/auth/sign-in" className={styles.retryBtn}>

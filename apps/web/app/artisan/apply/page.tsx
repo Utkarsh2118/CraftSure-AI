@@ -1,15 +1,33 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
-import { ShieldCheck, Upload, CheckCircle2, ArrowRight, AlertCircle } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import {
+  ShieldCheck,
+  Upload,
+  CheckCircle2,
+  ArrowRight,
+  AlertCircle,
+  Clock,
+  AlertTriangle,
+} from 'lucide-react';
 import { Header } from '@/components/layout/Header/Header';
 import { DISTRICTS } from '@/lib/data/catalogue';
-import { api } from '@/lib/api/client';
+import { api, ApiClientError } from '@/lib/api/client';
+import { useAuth } from '@/lib/auth/AuthContext';
 import type { ArtisanProfile } from '@craftsure/shared-types';
 import styles from './page.module.css';
 
 export default function ArtisanApplyPage() {
+  const router = useRouter();
+  const { user, profile, token, isLoading: authLoading, profileError, refreshProfile } = useAuth();
+
+  const [existingApplication, setExistingApplication] = useState<ArtisanProfile | null>(null);
+  const [checkedToken, setCheckedToken] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [statusError, setStatusError] = useState<string | null>(null);
+
   const [shopName, setShopName] = useState('');
   const [districtSlug, setDistrictSlug] = useState('lucknow');
   const [clusterOrVillage, setClusterOrVillage] = useState('');
@@ -22,31 +40,144 @@ export default function ArtisanApplyPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [registeredProfile, setRegisteredProfile] = useState<ArtisanProfile | null>(null);
 
+  const userRole = profile?.role;
+  const isAdmin = userRole === 'store_admin' || userRole === 'platform_admin';
+  const needsStatusCheck = !authLoading && !!user && !!token && !isAdmin;
+  const isCheckingStatus = authLoading || (needsStatusCheck && checkedToken !== `${token}:${reloadNonce}`);
+
+  const loadApplicationStatus = useCallback(async () => {
+    if (!token) {
+      return;
+    }
+
+    setStatusError(null);
+    try {
+      const myApp = await api.getMyArtisanProfile(token);
+      if (myApp?.approvalStatus === 'approved' && userRole === 'artisan') {
+        router.replace('/artisan/dashboard');
+        return;
+      }
+      setExistingApplication(myApp);
+    } catch (err) {
+      setStatusError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to check your artisan application status with the server.',
+      );
+    } finally {
+      setCheckedToken(`${token}:${reloadNonce}`);
+    }
+  }, [token, userRole, router, reloadNonce]);
+
+  useEffect(() => {
+    if (authLoading) return;
+
+    if (!user) {
+      router.replace('/auth/sign-in?returnUrl=/artisan/apply');
+      return;
+    }
+
+    if (!token || isAdmin) {
+      return;
+    }
+
+    let mounted = true;
+    async function fetchStatus(activeToken: string, activeKey: string) {
+      try {
+        const myApp = await api.getMyArtisanProfile(activeToken);
+        if (!mounted) return;
+        if (myApp?.approvalStatus === 'approved' && userRole === 'artisan') {
+          setCheckedToken(activeKey);
+          router.replace('/artisan/dashboard');
+          return;
+        }
+        setStatusError(null);
+        setExistingApplication(myApp);
+      } catch (err) {
+        if (!mounted) return;
+        setStatusError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to check your artisan application status with the server.',
+        );
+      } finally {
+        if (mounted) {
+          setCheckedToken(activeKey);
+        }
+      }
+    }
+
+    void fetchStatus(token, `${token}:${reloadNonce}`);
+    return () => {
+      mounted = false;
+    };
+  }, [authLoading, user, token, isAdmin, userRole, router, reloadNonce]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
+
+    if (!user || !token) {
+      setErrorMessage('You must be signed in to submit an artisan application.');
+      return;
+    }
+
     setIsSubmitting(true);
     setErrorMessage(null);
 
     try {
-      const profile = await api.registerArtisan({
-        shopName,
-        bio: `Generational artisan workshop practicing ${craftSpecialization} in ${districtSlug}.`,
-        districtSlug,
-        clusterOrVillage: clusterOrVillage || undefined,
-        craftSpecialization,
-        artisanPehchanCardNumber: pehchanCard || undefined,
-        hasGiAuth,
-        giAuthorizedUserNumber: giNumber || undefined,
-      });
+      const created = await api.registerArtisan(
+        {
+          shopName,
+          bio: `Generational artisan workshop practicing ${craftSpecialization} in ${districtSlug}.`,
+          districtSlug,
+          clusterOrVillage: clusterOrVillage || undefined,
+          craftSpecialization,
+          artisanPehchanCardNumber: pehchanCard || undefined,
+          hasGiAuth,
+          giAuthorizedUserNumber: giNumber || undefined,
+        },
+        token,
+      );
 
-      setRegisteredProfile(profile);
+      setRegisteredProfile(created);
+      setExistingApplication(created);
       setIsSubmitted(true);
+      await refreshProfile();
     } catch (err) {
-      setErrorMessage((err as Error).message || 'Failed to submit artisan application.');
+      if (err instanceof ApiClientError && err.status === 409) {
+        setErrorMessage(
+          'An artisan application has already been submitted for this account. Our verification team is currently reviewing your submission.',
+        );
+        void loadApplicationStatus();
+      } else {
+        setErrorMessage((err as Error).message || 'Failed to submit artisan application.');
+      }
     } finally {
       setIsSubmitting(false);
     }
   };
+
+  if (authLoading || isCheckingStatus) {
+    return (
+      <>
+        <Header />
+        <main className={styles.main} id="main-content">
+          <div className="container" style={{ padding: '64px 0', textAlign: 'center' }}>
+            <p style={{ color: 'var(--color-text-secondary)', fontSize: '1rem' }}>
+              Checking authentication and application status...
+            </p>
+          </div>
+        </main>
+      </>
+    );
+  }
+
+  if (!user) {
+    return null;
+  }
+
+  const activeProfile = existingApplication ?? registeredProfile;
 
   return (
     <>
@@ -62,20 +193,72 @@ export default function ArtisanApplyPage() {
             </p>
           </header>
 
-          {isSubmitted ? (
+          {profileError || statusError ? (
+            <div className={styles.successBox} role="alert">
+              <AlertTriangle size={48} style={{ color: '#b91c1c', marginBottom: 'var(--space-4)' }} />
+              <h2 className={styles.successTitle}>Unable to Load Application Status</h2>
+              <p className={styles.successText}>{profileError || statusError}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  void refreshProfile();
+                  setReloadNonce((n) => n + 1);
+                }}
+                className={styles.returnBtn}
+              >
+                Retry Verification
+              </button>
+            </div>
+          ) : isAdmin ? (
+            <div className={styles.successBox}>
+              <ShieldCheck size={52} style={{ color: 'var(--color-primary)', marginBottom: 'var(--space-4)' }} />
+              <h2 className={styles.successTitle}>Administrator Account Signed In</h2>
+              <p className={styles.successText}>
+                You are currently signed in as an administrator ({profile?.role.replace('_', ' ')}).
+                Artisan onboarding applications are intended for craft workshops. Use the Admin Console
+                to review pending artisan submissions.
+              </p>
+              <Link href="/admin" className={styles.returnBtn}>
+                Go to Admin Console <ArrowRight size={16} />
+              </Link>
+            </div>
+          ) : activeProfile?.approvalStatus === 'approved' ? (
             <div className={styles.successBox}>
               <CheckCircle2 size={56} style={{ color: 'var(--color-success)', marginBottom: 'var(--space-4)' }} />
-              <h2 className={styles.successTitle}>Application Submitted for Review</h2>
+              <h2 className={styles.successTitle}>Workshop Approved</h2>
               <p className={styles.successText}>
-                Thank you, <strong>{shopName}</strong>! Our verification team has received your application.
-                Your Pehchan card {pehchanCard ? `(${pehchanCard})` : ''} and workshop credentials will be
-                reviewed within 2 business days.
+                Your workshop <strong>{activeProfile.shopName}</strong> is approved. Proceed to your
+                Artisan Studio dashboard.
               </p>
-              {registeredProfile && (
+              <Link href="/artisan/dashboard" className={styles.returnBtn}>
+                Open Artisan Studio <ArrowRight size={16} />
+              </Link>
+            </div>
+          ) : isSubmitted || activeProfile?.approvalStatus === 'pending' ? (
+            <div className={styles.successBox}>
+              {isSubmitted ? (
+                <CheckCircle2 size={56} style={{ color: 'var(--color-success)', marginBottom: 'var(--space-4)' }} />
+              ) : (
+                <Clock size={56} style={{ color: '#a8613e', marginBottom: 'var(--space-4)' }} />
+              )}
+              <h2 className={styles.successTitle}>
+                {isSubmitted ? 'Application Submitted for Review' : 'Application Under Review'}
+              </h2>
+              <p className={styles.successText}>
+                Thank you, <strong>{activeProfile?.shopName || shopName}</strong>! Our verification team
+                has received your application
+                {(activeProfile?.artisanPehchanCardNumber || pehchanCard)
+                  ? ` (Pehchan ID: ${activeProfile?.artisanPehchanCardNumber || pehchanCard})`
+                  : ''}
+                . Your workshop credentials are currently <strong>pending</strong> administrative review
+                (duplicate submissions are disabled).
+              </p>
+              {activeProfile && (
                 <div style={{ margin: 'var(--space-3) 0', fontSize: '0.9rem', color: 'var(--color-text-secondary)' }}>
-                  Registration ID: <code>{registeredProfile.id}</code> • Initial Tier:{' '}
-                  <code>{registeredProfile.verificationTier}</code> • GI Status:{' '}
-                  <code>{registeredProfile.giAuthorizationStatus}</code>
+                  Application ID: <code>{activeProfile.id}</code> • Status:{' '}
+                  <code>{activeProfile.approvalStatus}</code> • Identity Tier:{' '}
+                  <code>{activeProfile.verificationTier}</code> • GI Status:{' '}
+                  <code>{activeProfile.giAuthorizationStatus}</code>
                 </div>
               )}
               <div className={styles.noticeBox}>
@@ -87,6 +270,46 @@ export default function ArtisanApplyPage() {
               </div>
               <Link href="/browse" className={styles.returnBtn}>
                 Return to Regional Catalogue <ArrowRight size={16} />
+              </Link>
+            </div>
+          ) : activeProfile?.approvalStatus === 'rejected' || activeProfile?.approvalStatus === 'suspended' ? (
+            <div className={styles.successBox} role="status">
+              <AlertCircle size={52} style={{ color: '#b91c1c', marginBottom: 'var(--space-4)' }} />
+              <h2 className={styles.successTitle}>
+                {activeProfile.approvalStatus === 'suspended'
+                  ? 'Workshop Account Suspended'
+                  : 'Application Not Approved'}
+              </h2>
+              <p className={styles.successText}>
+                Your application for <strong>{activeProfile.shopName}</strong> currently has status{' '}
+                <strong>{activeProfile.approvalStatus}</strong>.
+              </p>
+              {activeProfile.approvalNote && (
+                <div
+                  style={{
+                    margin: '16px 0',
+                    padding: '12px 16px',
+                    background: '#fef2f2',
+                    border: '1px solid #fecaca',
+                    borderRadius: 10,
+                    color: '#7f1d1d',
+                    fontSize: '0.92rem',
+                  }}
+                >
+                  <strong>Reviewer Note:</strong> {activeProfile.approvalNote}
+                </div>
+              )}
+              <div className={styles.noticeBox}>
+                <ShieldCheck size={20} style={{ color: 'var(--color-primary)', flexShrink: 0 }} />
+                <span>
+                  <strong>Next Steps:</strong> Review the verification feedback above, prepare updated
+                  Ministry of Textiles Pehchan ID or GI Authorized User documentation, and contact
+                  CraftSure AI Artisan Onboarding Support with your Application ID{' '}
+                  <code>{activeProfile.id}</code> to request a re-audit.
+                </span>
+              </div>
+              <Link href="/browse" className={styles.returnBtn}>
+                Browse Crafts While Awaiting Re-Audit <ArrowRight size={16} />
               </Link>
             </div>
           ) : (

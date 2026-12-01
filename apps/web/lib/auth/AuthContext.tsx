@@ -1,14 +1,14 @@
 'use client';
 
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import type { Session, User as SupabaseUser } from '@supabase/supabase-js';
-import type { UserRole } from '@craftsure/shared-types';
+import type { ArtisanProfile, UserRole } from '@craftsure/shared-types';
 import {
   getSupabaseBrowserClient,
   signInWithGoogle as initiateGoogleAuth,
   signOut as terminateSession,
 } from '../supabase/client';
-import { api } from '../api/client';
+import { api, ApiClientError } from '../api/client';
 
 export interface AuthProfile {
   id: string;
@@ -18,86 +18,108 @@ export interface AuthProfile {
   avatarUrl?: string | null;
 }
 
+export interface SyncedAuthState {
+  profile: AuthProfile;
+  artisanProfile: ArtisanProfile | null;
+}
+
 interface AuthContextType {
   user: SupabaseUser | null;
   session: Session | null;
   profile: AuthProfile | null;
+  artisanProfile: ArtisanProfile | null;
   token: string | null;
   isLoading: boolean;
+  profileError: string | null;
   isAuthenticated: boolean;
+  syncSessionProfile: (jwt: string) => Promise<SyncedAuthState | null>;
+  refreshProfile: () => Promise<SyncedAuthState | null>;
   signInWithGoogle: (returnUrl?: string) => Promise<{ error: Error | null }>;
   signOut: () => Promise<void>;
-  setDemoUser: (profile: AuthProfile, token?: string) => void;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-const DEMO_STORAGE_KEY = 'craftsure_demo_profile';
-
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<SupabaseUser | null>(null);
   const [session, setSession] = useState<Session | null>(null);
-  const [profile, setProfile] = useState<AuthProfile | null>(() => {
-    if (typeof window === 'undefined') return null;
-    try {
-      const stored = localStorage.getItem(DEMO_STORAGE_KEY);
-      return stored ? (JSON.parse(stored) as AuthProfile) : null;
-    } catch {
-      return null;
-    }
-  });
-  const [token, setToken] = useState<string | null>(() => {
-    if (typeof window === 'undefined') return null;
-    try {
-      const stored = localStorage.getItem(DEMO_STORAGE_KEY);
-      if (stored) {
-        const parsed = JSON.parse(stored) as AuthProfile;
-        return `demo-${parsed.role.replace('_', '-')}`;
-      }
-    } catch {
-      // Ignore parse error
-    }
-    return null;
-  });
+  const [profile, setProfile] = useState<AuthProfile | null>(null);
+  const [artisanProfile, setArtisanProfile] = useState<ArtisanProfile | null>(null);
+  const [token, setToken] = useState<string | null>(null);
+  const [profileError, setProfileError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(() => {
     if (typeof window === 'undefined') return false;
     return !!getSupabaseBrowserClient();
   });
 
-  // Sync profile from backend whenever a Supabase access token is available
-  const syncBackendProfile = useCallback(async (jwt: string, authUser: SupabaseUser) => {
+  const latestSyncIdRef = useRef(0);
+
+  /**
+   * Synchronizes the authoritative user profile (and artisan application status if applicable)
+   * from the backend database. NEVER falls back to client-writable auth metadata or a fake 'buyer' role.
+   */
+  const syncSessionProfile = useCallback(async (jwt: string): Promise<SyncedAuthState | null> => {
+    const syncId = ++latestSyncIdRef.current;
+
     try {
       const dbUser = await api.getCurrentUser(jwt);
-      if (dbUser) {
-        setProfile({
-          id: dbUser.id,
-          email: dbUser.email,
-          role: dbUser.role,
-          displayName: dbUser.displayName,
-          avatarUrl: dbUser.avatarUrl,
-        });
-        return;
+      if (syncId !== latestSyncIdRef.current) {
+        return null;
       }
-    } catch {
-      // If backend is unreachable or not yet synced, construct profile from metadata
+
+      const syncedProfile: AuthProfile = {
+        id: dbUser.id,
+        email: dbUser.email,
+        role: dbUser.role,
+        displayName: dbUser.displayName,
+        avatarUrl: dbUser.avatarUrl,
+      };
+
+      let syncedArtisan: ArtisanProfile | null = null;
+      if (dbUser.role === 'buyer' || dbUser.role === 'artisan') {
+        try {
+          syncedArtisan = await api.getMyArtisanProfile(jwt);
+        } catch (artisanErr) {
+          if (artisanErr instanceof ApiClientError && artisanErr.status === 401) {
+            throw artisanErr;
+          }
+          // Fail closed for artisan privileges: leave artisanProfile null on status lookup error
+          syncedArtisan = null;
+        }
+      }
+
+      if (syncId !== latestSyncIdRef.current) {
+        return null;
+      }
+
+      setProfile(syncedProfile);
+      setArtisanProfile(syncedArtisan);
+      setProfileError(null);
+      return { profile: syncedProfile, artisanProfile: syncedArtisan };
+    } catch (err) {
+      if (syncId !== latestSyncIdRef.current) {
+        return null;
+      }
+
+      // Security hardening: NEVER trust client-writable authUser.user_metadata
+      // and NEVER silently downgrade an admin/artisan to 'buyer' when /api/auth/me fails.
+      setProfile(null);
+      setArtisanProfile(null);
+      setProfileError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to verify your account role with the server.',
+      );
+      return null;
     }
-
-    const fallbackRole: UserRole =
-      (authUser.user_metadata?.['role'] as UserRole) ?? 'buyer';
-    const fallbackName =
-      (authUser.user_metadata?.['full_name'] as string) ??
-      (authUser.user_metadata?.['name'] as string) ??
-      authUser.email?.split('@')[0] ??
-      'Craft Patron';
-
-    setProfile({
-      id: authUser.id,
-      email: authUser.email ?? 'patron@craftsure.ai',
-      role: fallbackRole,
-      displayName: fallbackName,
-      avatarUrl: (authUser.user_metadata?.['avatar_url'] as string) ?? null,
-    });
   }, []);
+
+  const refreshProfile = useCallback(async (): Promise<SyncedAuthState | null> => {
+    if (!token) {
+      return null;
+    }
+    return syncSessionProfile(token);
+  }, [token, syncSessionProfile]);
 
   useEffect(() => {
     const supabase = getSupabaseBrowserClient();
@@ -106,17 +128,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
+    let mounted = true;
+
     // 1. Initial session check
     supabase.auth.getSession().then(({ data: { session: initialSession } }) => {
+      if (!mounted) return;
+
       setSession(initialSession);
       setUser(initialSession?.user ?? null);
       setToken(initialSession?.access_token ?? null);
 
       if (initialSession?.access_token && initialSession.user) {
-        syncBackendProfile(initialSession.access_token, initialSession.user).finally(() => {
-          setIsLoading(false);
+        syncSessionProfile(initialSession.access_token).finally(() => {
+          if (mounted) setIsLoading(false);
         });
       } else {
+        setProfile(null);
+        setArtisanProfile(null);
+        setProfileError(null);
         setIsLoading(false);
       }
     });
@@ -125,45 +154,44 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange(async (_event, newSession) => {
+      if (!mounted) return;
+
       setSession(newSession);
       setUser(newSession?.user ?? null);
       setToken(newSession?.access_token ?? null);
 
       if (newSession?.access_token && newSession.user) {
-        await syncBackendProfile(newSession.access_token, newSession.user);
+        await syncSessionProfile(newSession.access_token);
       } else {
+        latestSyncIdRef.current++;
         setProfile(null);
+        setArtisanProfile(null);
+        setProfileError(null);
       }
-      setIsLoading(false);
+      if (mounted) {
+        setIsLoading(false);
+      }
     });
 
     return () => {
+      mounted = false;
       subscription.unsubscribe();
     };
-  }, [syncBackendProfile]);
+  }, [syncSessionProfile]);
 
   const signInWithGoogle = async (returnUrl?: string) => {
     return initiateGoogleAuth(returnUrl);
   };
 
   const signOut = async () => {
+    latestSyncIdRef.current++;
     await terminateSession();
     setUser(null);
     setSession(null);
     setProfile(null);
+    setArtisanProfile(null);
     setToken(null);
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem(DEMO_STORAGE_KEY);
-    }
-  };
-
-  const setDemoUser = (demoProfile: AuthProfile, demoToken?: string) => {
-    setProfile(demoProfile);
-    const resolvedToken = demoToken ?? `demo-${demoProfile.role.replace('_', '-')}`;
-    setToken(resolvedToken);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(demoProfile));
-    }
+    setProfileError(null);
   };
 
   return (
@@ -172,12 +200,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         session,
         profile,
+        artisanProfile,
         token,
         isLoading,
+        profileError,
         isAuthenticated: !!profile || !!user,
+        syncSessionProfile,
+        refreshProfile,
         signInWithGoogle,
         signOut,
-        setDemoUser,
       }}
     >
       {children}
@@ -188,19 +219,49 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 export function useAuth(): AuthContextType {
   const context = useContext(AuthContext);
   if (!context) {
-    // Return safe default when used outside AuthProvider
+    // Return safe default when used outside AuthProvider (e.g., isolated component tests)
     return {
       user: null,
       session: null,
       profile: null,
+      artisanProfile: null,
       token: null,
       isLoading: false,
+      profileError: null,
       isAuthenticated: false,
+      syncSessionProfile: async (jwt: string) => {
+        try {
+          const dbUser = await api.getCurrentUser(jwt);
+          let artisan: ArtisanProfile | null = null;
+          if (dbUser.role === 'buyer' || dbUser.role === 'artisan') {
+            try {
+              artisan = await api.getMyArtisanProfile(jwt);
+            } catch (artisanErr) {
+              if (artisanErr instanceof ApiClientError && artisanErr.status === 401) {
+                return null;
+              }
+              artisan = null;
+            }
+          }
+          return {
+            profile: {
+              id: dbUser.id,
+              email: dbUser.email,
+              role: dbUser.role,
+              displayName: dbUser.displayName,
+              avatarUrl: dbUser.avatarUrl,
+            },
+            artisanProfile: artisan,
+          };
+        } catch {
+          return null;
+        }
+      },
+      refreshProfile: async () => null,
       signInWithGoogle: async () => ({
         error: new Error('Auth provider is not initialized.'),
       }),
       signOut: async () => {},
-      setDemoUser: () => {},
     };
   }
   return context;
