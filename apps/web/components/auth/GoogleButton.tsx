@@ -2,17 +2,18 @@
 
 import { useState } from 'react';
 import { useAuth } from '@/lib/auth/AuthContext';
+import { sanitizeReturnUrl } from '@/lib/auth/routing';
 import styles from './GoogleButton.module.css';
 
 interface GoogleButtonProps {
   label?: string;
-  returnUrl?: string;
+  returnUrl?: string | undefined;
   onError?: (error: string) => void;
 }
 
 export function GoogleButton({
   label = 'Continue with Google',
-  returnUrl = '/browse',
+  returnUrl,
   onError,
 }: GoogleButtonProps) {
   const { signInWithGoogle } = useAuth();
@@ -21,7 +22,8 @@ export function GoogleButton({
   const handleClick = async () => {
     setLoading(true);
     try {
-      const { error } = await signInWithGoogle(returnUrl);
+      const safeReturnUrl = sanitizeReturnUrl(returnUrl) ?? undefined;
+      const { error } = await signInWithGoogle(safeReturnUrl);
       if (error) {
         setLoading(false);
         onError?.(error.message);

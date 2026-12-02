@@ -7,11 +7,24 @@ import { useAuth } from '@/lib/auth/AuthContext';
 import styles from './Header.module.css';
 
 /**
- * Site-wide header with responsive navigation and accessible interaction.
+ * Site-wide header with responsive role-aware navigation and accessible interaction.
  */
 export function Header() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const { profile, signOut } = useAuth();
+  const { user, profile, artisanProfile, signOut } = useAuth();
+
+  const isAdmin = profile?.role === 'store_admin' || profile?.role === 'platform_admin';
+  const isApprovedArtisan =
+    profile?.role === 'artisan' && artisanProfile?.approvalStatus === 'approved';
+  const showApplyLink = !isAdmin && !isApprovedArtisan;
+
+  const displayName =
+    profile?.displayName?.split(' ')[0] ??
+    (user?.user_metadata?.['full_name'] as string | undefined)?.split(' ')[0] ??
+    user?.email?.split('@')[0] ??
+    'Account';
+
+  const isSignedIn = !!profile || !!user;
 
   return (
     <header className={styles.header} role="banner">
@@ -35,9 +48,21 @@ export function Header() {
           <Link href="/crafts" className={styles.navLink}>
             Crafts
           </Link>
-          <Link href="/artisan/apply" className={styles.navLink}>
-            Sell with Us
-          </Link>
+          {isApprovedArtisan && (
+            <Link href="/artisan/dashboard" className={styles.navLink}>
+              Artisan Studio
+            </Link>
+          )}
+          {isAdmin && (
+            <Link href="/admin" className={styles.navLink}>
+              Admin Console
+            </Link>
+          )}
+          {showApplyLink && (
+            <Link href="/artisan/apply" className={styles.navLink}>
+              Sell with Us
+            </Link>
+          )}
           <Link href="/about" className={styles.navLink}>
             About
           </Link>
@@ -54,9 +79,9 @@ export function Header() {
           <Link href="/cart" className={styles.iconButton} aria-label="Shopping cart">
             <ShoppingBag size={20} aria-hidden="true" />
           </Link>
-          {profile ? (
+          {isSignedIn ? (
             <div className={styles.userProfile}>
-              <span className={styles.userName}>{profile.displayName.split(' ')[0]}</span>
+              <span className={styles.userName}>{displayName}</span>
               <button
                 type="button"
                 onClick={() => void signOut()}
@@ -113,13 +138,33 @@ export function Header() {
           >
             Crafts
           </Link>
-          <Link
-            href="/artisan/apply"
-            className={styles.navLink}
-            onClick={() => setMobileMenuOpen(false)}
-          >
-            Sell with Us
-          </Link>
+          {isApprovedArtisan && (
+            <Link
+              href="/artisan/dashboard"
+              className={styles.navLink}
+              onClick={() => setMobileMenuOpen(false)}
+            >
+              Artisan Studio
+            </Link>
+          )}
+          {isAdmin && (
+            <Link
+              href="/admin"
+              className={styles.navLink}
+              onClick={() => setMobileMenuOpen(false)}
+            >
+              Admin Console
+            </Link>
+          )}
+          {showApplyLink && (
+            <Link
+              href="/artisan/apply"
+              className={styles.navLink}
+              onClick={() => setMobileMenuOpen(false)}
+            >
+              Sell with Us
+            </Link>
+          )}
           <Link
             href="/about"
             className={styles.navLink}
@@ -127,7 +172,7 @@ export function Header() {
           >
             About
           </Link>
-          {profile ? (
+          {isSignedIn ? (
             <button
               type="button"
               className={styles.navLink}
@@ -137,7 +182,7 @@ export function Header() {
                 setMobileMenuOpen(false);
               }}
             >
-              Sign out ({profile.displayName.split(' ')[0]})
+              Sign out ({displayName})
             </button>
           ) : (
             <Link

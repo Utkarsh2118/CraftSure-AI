@@ -1,0 +1,352 @@
+/* =========================================
+   CRAFTSURE AI - FORGOT PASSWORD PAGE
+   Premium cream, forest green & terracotta
+========================================= */
+
+.main {
+  min-height: calc(100vh - var(--header-height, 64px));
+  background: #f7f4ed;
+  padding: 55px 24px 35px;
+  color: #29251f;
+}
+
+.pageContainer {
+  width: 100%;
+  max-width: 1100px;
+  margin: 0 auto;
+}
+
+.card {
+  display: grid;
+  grid-template-columns: 0.95fr 1.05fr;
+  min-height: 600px;
+  background: #ffffff;
+  border: 1px solid #e8e1d6;
+  border-radius: 22px;
+  overflow: hidden;
+  box-shadow: 0 20px 60px rgba(44, 41, 32, 0.08);
+}
+
+/* BRAND PANEL */
+.brandPanel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+  padding: 48px 42px 32px;
+  color: #ffffff;
+  background:
+    radial-gradient(
+      circle at 90% 15%,
+      rgba(190, 157, 105, 0.2),
+      transparent 35%
+    ),
+    linear-gradient(
+      145deg,
+      #345b41 0%,
+      #294b35 48%,
+      #1f3929 100%
+    );
+}
+
+.brandPanel::before {
+  content: "";
+  position: absolute;
+  width: 330px;
+  height: 330px;
+  right: -150px;
+  bottom: -110px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 50%;
+}
+
+.brandContent,
+.brandFooter {
+  position: relative;
+  z-index: 1;
+}
+
+.brandBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  width: fit-content;
+  padding: 10px 13px;
+  border: 1px solid rgba(255, 255, 255, 0.19);
+  background: rgba(255, 255, 255, 0.07);
+  border-radius: 50px;
+  color: #e9d7b9;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1.6px;
+}
+
+.brandTitle {
+  margin-top: 55px;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(34px, 3.5vw, 48px);
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: -1px;
+  color: #ffffff;
+}
+
+.brandTitle span {
+  color: #d8b58b;
+  font-style: italic;
+}
+
+.brandDescription {
+  max-width: 390px;
+  margin-top: 22px;
+  color: rgba(255, 255, 255, 0.76);
+  font-size: 14px;
+  line-height: 1.85;
+}
+
+.brandFooter {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.5);
+  letter-spacing: 0.5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding-top: 18px;
+}
+
+/* FORM PANEL */
+.formPanel {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 48px 46px;
+  background: #ffffff;
+}
+
+.formHeader {
+  margin-bottom: 28px;
+}
+
+.formEyebrow {
+  display: inline-block;
+  color: #be7b48;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1.8px;
+  margin-bottom: 8px;
+}
+
+.formTitle {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 28px;
+  font-weight: 600;
+  color: #1a1814;
+  margin: 0 0 8px;
+}
+
+.formSubtitle {
+  color: #6b6357;
+  font-size: 14px;
+  line-height: 1.6;
+  margin: 0;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.fieldGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #3d372e;
+}
+
+.inputWrapper {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.inputIcon {
+  position: absolute;
+  left: 14px;
+  color: #9c9488;
+  pointer-events: none;
+}
+
+.input {
+  width: 100%;
+  height: 48px;
+  padding: 0 16px 0 44px;
+  border: 1px solid #dcd5ca;
+  border-radius: 10px;
+  background: #faf8f5;
+  color: #1a1814;
+  font-size: 14px;
+  transition: all 0.2s ease;
+}
+
+.input:focus {
+  outline: none;
+  border-color: #294b35;
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(41, 75, 53, 0.12);
+}
+
+.submitBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  height: 50px;
+  background: #294b35;
+  color: #ffffff;
+  border: none;
+  border-radius: 10px;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  margin-top: 6px;
+}
+
+.submitBtn:hover:not(:disabled) {
+  background: #1f3929;
+  transform: translateY(-1px);
+}
+
+.submitBtn:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+.spinnerIcon {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.errorMessage {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  background: #fdf2f2;
+  border: 1px solid #f8b4b4;
+  border-radius: 9px;
+  color: #9b1c1c;
+  font-size: 13px;
+  line-height: 1.5;
+  margin-bottom: 16px;
+}
+
+/* SUCCESS BOX */
+.successBox {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 24px 12px;
+}
+
+.successIcon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: #eef7f0;
+  color: #294b35;
+  margin-bottom: 20px;
+}
+
+.successTitle {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 24px;
+  font-weight: 600;
+  color: #1a1814;
+  margin: 0 0 12px;
+}
+
+.successDescription {
+  color: #5c5447;
+  font-size: 14px;
+  line-height: 1.7;
+  max-width: 420px;
+  margin: 0 0 24px;
+}
+
+.backLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #294b35;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: color 0.15s ease;
+}
+
+.backLink:hover {
+  color: #1f3929;
+  text-decoration: underline;
+}
+
+.bottomText {
+  text-align: center;
+  margin-top: 24px;
+  font-size: 14px;
+  color: #6b6357;
+}
+
+.bottomLink {
+  color: #294b35;
+  font-weight: 600;
+  text-decoration: none;
+  margin-left: 5px;
+}
+
+.bottomLink:hover {
+  text-decoration: underline;
+}
+
+.copyright {
+  text-align: center;
+  margin-top: 24px;
+  font-size: 12px;
+  color: #9c9488;
+}
+
+@media (max-width: 900px) {
+  .card {
+    grid-template-columns: 1fr;
+    min-height: auto;
+  }
+
+  .brandPanel {
+    padding: 36px 28px;
+  }
+
+  .formPanel {
+    padding: 36px 28px;
+  }
+}

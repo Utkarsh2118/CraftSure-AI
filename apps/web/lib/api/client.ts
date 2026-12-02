@@ -51,6 +51,94 @@ export class ApiClientError extends Error {
 }
 
 /**
+ * Strict authenticated fetch that NEVER falls back to mock data or default roles.
+ * Preserves HTTP status codes (400, 401, 403, 404, 409, 5xx), timeouts, and network errors
+ * as ApiClientError instances so callers never misinterpret failures as unprivileged buyers or success.
+ */
+async function fetchAuthenticated<T>(
+  url: string,
+  options?: RequestInit & { token?: string | undefined },
+): Promise<T> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 8000);
+
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...(options?.headers as Record<string, string> | undefined),
+  };
+
+  if (options?.token) {
+    headers['Authorization'] = `Bearer ${options.token}`;
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...options,
+      signal: controller.signal,
+      headers,
+      cache: 'no-store',
+    });
+  } catch (err) {
+    clearTimeout(timeoutId);
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new ApiClientError(
+        504,
+        'Authentication or API verification request timed out. Please try again.',
+        'TIMEOUT_ERROR',
+      );
+    }
+    throw new ApiClientError(
+      503,
+      'Unable to connect to CraftSure API service. Please check your connection and try again.',
+      'NETWORK_ERROR',
+    );
+  }
+  clearTimeout(timeoutId);
+
+  let parsedBody: ApiResponse<T> | null = null;
+  try {
+    parsedBody = (await res.json()) as ApiResponse<T>;
+  } catch {
+    // Non-JSON response
+  }
+
+  if (!res.ok) {
+    const errorData = parsedBody && !parsedBody.ok ? parsedBody.error : undefined;
+    const defaultCode =
+      res.status === 401
+        ? 'UNAUTHORIZED'
+        : res.status === 403
+          ? 'FORBIDDEN'
+          : res.status === 404
+            ? 'NOT_FOUND'
+            : res.status === 409
+              ? 'CONFLICT'
+              : res.status >= 500
+                ? 'SERVER_ERROR'
+                : 'API_ERROR';
+    throw new ApiClientError(
+      res.status,
+      errorData?.message ?? `Request failed with status ${res.status}`,
+      errorData?.code ?? defaultCode,
+      errorData?.details,
+    );
+  }
+
+  if (!parsedBody || !parsedBody.ok || parsedBody.data === undefined) {
+    const errorData = parsedBody && !parsedBody.ok ? parsedBody.error : undefined;
+    throw new ApiClientError(
+      res.status,
+      errorData?.message ?? 'Invalid API response envelope received.',
+      errorData?.code ?? 'INVALID_RESPONSE',
+      errorData?.details,
+    );
+  }
+
+  return parsedBody.data;
+}
+
+/**
  * Fetch with timeout, optional authorization, and graceful fallback.
  * Strictly surfaces authoritative 400 (validation), 401 (unauthorized),
  * and 403 (forbidden) responses rather than silently falling back.
@@ -367,37 +455,18 @@ export const api = {
 
   // ── Artisans API ────────────────────────────────────────────────────────────
   async registerArtisan(payload: RegisterArtisanInput, token?: string): Promise<ArtisanProfile> {
-    return fetchWithFallback<ArtisanProfile>(
-      `${API_BASE}/artisans/apply`,
-      () => {
-        const fallbackProfile: ArtisanProfile = {
-          id: `artisan-${payload.districtSlug}-${Math.floor(100 + Math.random() * 900)}`,
-          userId: 'user-artisan-offline',
-          shopName: payload.shopName,
-          bio: payload.bio ?? '',
-          districtId: `dist-${payload.districtSlug}`,
-          clusterOrVillage: payload.clusterOrVillage,
-          location: { city: payload.districtSlug, state: 'Uttar Pradesh' },
-          craftSpecializations: [payload.craftSpecialization],
-          approvalStatus: 'pending',
-          approvalNote: 'Submitted application awaiting administrative vetting.',
-          verificationTier: payload.artisanPehchanCardNumber ? 'identity_verified' : 'unverified',
-          artisanPehchanCardNumber: payload.artisanPehchanCardNumber ?? null,
-          giAuthorizationStatus: payload.hasGiAuth ? 'submitted_for_review' : 'none',
-          giAuthorizedUserNumber: payload.giAuthorizedUserNumber ?? null,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        };
-        localArtisansFallback.push(fallbackProfile);
-        return fallbackProfile;
-      },
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        token,
-      },
-    );
+    return fetchAuthenticated<ArtisanProfile>(`${API_BASE}/artisans/apply`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      token,
+    });
+  },
+
+  async getMyArtisanProfile(token: string): Promise<ArtisanProfile | null> {
+    return fetchAuthenticated<ArtisanProfile | null>(`${API_BASE}/artisans/me`, {
+      token,
+    });
   },
 
   async getArtisans(params?: { district?: string; craft?: string }): Promise<ArtisanProfile[]> {
@@ -429,11 +498,9 @@ export const api = {
 
   // ── Admin Verification & Audit API ──────────────────────────────────────────
   async getAdminVerifications(token: string): Promise<ArtisanProfile[]> {
-    return fetchWithFallback<ArtisanProfile[]>(
-      `${API_BASE}/admin/verifications`,
-      () => localArtisansFallback,
-      { token },
-    );
+    return fetchAuthenticated<ArtisanProfile[]>(`${API_BASE}/admin/verifications`, {
+      token,
+    });
   },
 
   async updateVerificationDecision(
@@ -441,71 +508,39 @@ export const api = {
     decision: VerificationDecisionInput,
     token: string,
   ): Promise<ArtisanProfile> {
-    return fetchWithFallback<ArtisanProfile>(
-      `${API_BASE}/admin/verifications/${id}/decision`,
-      () => {
-        const found = localArtisansFallback.find((a) => a.id === id);
-        if (!found) {
-          throw new Error('Artisan profile not found.');
-        }
-        const updated: ArtisanProfile = {
-          ...found,
-          ...(decision.approvalStatus && { approvalStatus: decision.approvalStatus }),
-          ...(decision.verificationTier && { verificationTier: decision.verificationTier }),
-          ...(decision.giAuthorizationStatus && { giAuthorizationStatus: decision.giAuthorizationStatus }),
-          ...(decision.approvalNote && { approvalNote: decision.approvalNote }),
-          updatedAt: new Date().toISOString(),
-        };
-        const index = localArtisansFallback.findIndex((a) => a.id === id);
-        if (index >= 0) localArtisansFallback[index] = updated;
-        return updated;
-      },
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(decision),
-        token,
-      },
-    );
+    const data = await fetchAuthenticated<
+      ArtisanProfile | { artisan: ArtisanProfile; audit?: unknown }
+    >(`${API_BASE}/admin/verifications/${id}/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(decision),
+      token,
+    });
+
+    if (data && typeof data === 'object' && 'artisan' in data) {
+      return data.artisan;
+    }
+    return data;
   },
 
   async getAdminAuditLogs(token: string): Promise<AdminAuditLogEntry[]> {
-    return fetchWithFallback<AdminAuditLogEntry[]>(
-      `${API_BASE}/admin/audit-logs`,
-      () => [
-        {
-          id: 'log-seed-01',
-          actorId: 'user-platform-admin-01',
-          action: 'artisan_approval',
-          targetEntity: 'artisan_profile',
-          targetId: 'artisan-lucknow-01',
-          previousState: { approvalStatus: 'pending' },
-          newState: { approvalStatus: 'approved' },
-          timestamp: new Date().toISOString(),
-        },
-      ],
-      { token },
-    );
+    return fetchAuthenticated<AdminAuditLogEntry[]>(`${API_BASE}/admin/audit-logs`, {
+      token,
+    });
   },
 
   // ── Auth & Identity API ─────────────────────────────────────────────────────
   async getCurrentUser(token: string): Promise<User> {
-    return fetchWithFallback<User>(
-      `${API_BASE}/auth/me`,
-      () => ({
-        id: 'user-demo-fallback',
-        email: 'user@craftsure.ai',
-        role: 'buyer',
-        displayName: 'Verified Buyer',
-        avatarUrl: null,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      }),
-      { token },
-    );
+    return fetchAuthenticated<User>(`${API_BASE}/auth/me`, {
+      token,
+    });
   },
 
   async demoLogin(role: UserRole): Promise<{ token: string; user: { id: string; email: string; role: UserRole; displayName: string } }> {
+    if (process.env.NODE_ENV !== 'test') {
+      throw new ApiClientError(403, 'Demo authentication is strictly disabled outside tests.', 'FORBIDDEN');
+    }
+
     return fetchWithFallback(
       `${API_BASE}/auth/demo-login`,
       () => ({

@@ -131,3 +131,133 @@ export async function getCurrentUser(): Promise<User | null> {
     return null;
   }
 }
+
+/**
+ * Signs up a new user using email, password, and full name via Supabase Auth.
+ * Security: Under NO circumstance should user role or privileged metadata be sent from the client.
+ * All registrations are assigned the default unprivileged 'buyer' role by the backend.
+ */
+export async function signUpWithPassword(
+  email: string,
+  password: string,
+  fullName?: string,
+): Promise<{ data: { user: User | null; session: Session | null }; error: Error | null }> {
+  const supabase = getSupabaseBrowserClient();
+  if (!supabase) {
+    return {
+      data: { user: null, session: null },
+      error: new Error('Authentication requires Supabase configuration. Please ensure environment variables are set.'),
+    };
+  }
+
+  try {
+    const callbackOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const emailRedirectTo = callbackOrigin ? `${callbackOrigin}/auth/callback` : undefined;
+
+    const trimmedName = fullName?.trim();
+    const { data, error } = await supabase.auth.signUp({
+      email: email.trim(),
+      password,
+      options: {
+        data: {
+          ...(trimmedName ? { full_name: trimmedName } : {}),
+        },
+        ...(emailRedirectTo ? { emailRedirectTo } : {}),
+      },
+    });
+
+    if (error) {
+      return { data: { user: null, session: null }, error: new Error(error.message) };
+    }
+    return { data, error: null };
+  } catch (err) {
+    return {
+      data: { user: null, session: null },
+      error: err instanceof Error ? err : new Error('Unexpected error during sign up.'),
+    };
+  }
+}
+
+/**
+ * Signs in using email and password via Supabase Auth.
+ */
+export async function signInWithPassword(
+  email: string,
+  password: string,
+): Promise<{ data: { user: User | null; session: Session | null }; error: Error | null }> {
+  const supabase = getSupabaseBrowserClient();
+  if (!supabase) {
+    return {
+      data: { user: null, session: null },
+      error: new Error('Authentication requires Supabase configuration. Please ensure environment variables are set.'),
+    };
+  }
+
+  try {
+    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error) {
+      return { data: { user: null, session: null }, error: new Error(error.message) };
+    }
+    return { data, error: null };
+  } catch (err) {
+    return {
+      data: { user: null, session: null },
+      error: err instanceof Error ? err : new Error('Unexpected error during sign in.'),
+    };
+  }
+}
+
+/**
+ * Initiates password recovery email via Supabase Auth.
+ * Redirects the recovery link to the reset-password page through the auth callback.
+ */
+export async function resetPasswordForEmail(email: string): Promise<{ error: Error | null }> {
+  const supabase = getSupabaseBrowserClient();
+  if (!supabase) {
+    return {
+      error: new Error('Password reset requires Supabase configuration. Please ensure environment variables are set.'),
+    };
+  }
+
+  try {
+    const callbackOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const redirectTo = `${callbackOrigin}/auth/callback?returnUrl=/auth/reset-password`;
+
+    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+      redirectTo,
+    });
+
+    if (error) {
+      return { error: new Error(error.message) };
+    }
+    return { error: null };
+  } catch (err) {
+    return {
+      error: err instanceof Error ? err : new Error('Unexpected error requesting password reset.'),
+    };
+  }
+}
+
+/**
+ * Updates the authenticated user's password using an active Supabase recovery session.
+ */
+export async function updateUserPassword(password: string): Promise<{ error: Error | null }> {
+  const supabase = getSupabaseBrowserClient();
+  if (!supabase) {
+    return {
+      error: new Error('Password update requires an active Supabase recovery session.'),
+    };
+  }
+
+  try {
+    const { error } = await supabase.auth.updateUser({ password });
+    if (error) {
+      return { error: new Error(error.message) };
+    }
+    return { error: null };
+  } catch (err) {
+    return {
+      error: err instanceof Error ? err : new Error('Unexpected error updating password.'),
+    };
+  }
+}

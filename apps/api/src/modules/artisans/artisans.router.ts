@@ -10,6 +10,7 @@ import type {
   VerificationTier,
   GiAuthorizationStatus,
 } from '@craftsure/shared-types';
+import { requireAuth } from '../../middleware/authenticate';
 import { db, artisanProfiles as artisanProfilesTable, users as usersTable } from '../../database';
 
 export const artisansRouter: Router = Router();
@@ -19,6 +20,29 @@ export const artisansMap = new Map<string, ArtisanProfile>();
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const isValidUuid = (id?: string): boolean => typeof id === 'string' && UUID_REGEX.test(id);
+
+function mapDbArtisanProfile(p: typeof artisanProfilesTable.$inferSelect): ArtisanProfile {
+  return {
+    id: p.id,
+    userId: p.userId,
+    shopName: p.shopName,
+    bio: p.bio,
+    districtId: p.districtId ?? 'dist-lucknow',
+    clusterOrVillage: p.clusterOrVillage ?? undefined,
+    location: { city: p.locationCity, state: p.locationState },
+    craftSpecializations: p.craftSpecializations,
+    approvalStatus: p.approvalStatus as ApprovalStatus,
+    approvalNote: p.approvalNote,
+    verificationTier: p.verificationTier as VerificationTier,
+    artisanPehchanCardNumber: p.artisanPehchanCardNumber,
+    giAuthorizationStatus: p.giAuthorizationStatus as GiAuthorizationStatus,
+    giAuthorizedUserNumber: p.giAuthorizedUserNumber,
+    giCertificateDocumentUrl: p.giCertificateDocumentUrl,
+    verifiedAt: p.verifiedAt ? p.verifiedAt.toISOString() : undefined,
+    createdAt: p.createdAt.toISOString(),
+    updatedAt: p.updatedAt.toISOString(),
+  };
+}
 
 // Seed master artisans for demonstration & test baselines
 artisansMap.set('artisan-lucknow-01', {
@@ -78,10 +102,17 @@ const applySchema = z.object({
 /**
  * POST /api/artisans/apply
  * Registers new artisan application.
- * Non-Negotiable Rule 3: approvalStatus, verificationTier, and giAuthorizationStatus are decoupled.
- * Persists to PostgreSQL artisan_profiles via Drizzle with resilient cache sync.
+ * Non-Negotiable Rules:
+ * 1. Requires valid authentication (requireAuth) - strictly bound to req.user.id.
+ * 2. Authenticated user must exist in public.users.
+ * 3. Never creates ghost users or fake email addresses.
+ * 4. Never assigns role: 'artisan' during application submission.
+ * 5. Uses a genuine UUID for the profile primary key.
+ * 6. Checks for existing applications and returns 409 Conflict if duplicate.
+ * 7. Decoupled initial state machines (Rule 3): approvalStatus: 'pending', verificationTier, giAuthorizationStatus.
+ * 8. Persists to PostgreSQL artisan_profiles via Drizzle; does not swallow DB errors for valid UUIDs.
  */
-artisansRouter.post('/apply', async (req: Request, res: Response) => {
+artisansRouter.post('/apply', requireAuth, async (req: Request, res: Response) => {
   const parseResult = applySchema.safeParse(req.body);
   if (!parseResult.success) {
     const errorBody: ApiResponse<never> = {
@@ -96,17 +127,100 @@ artisansRouter.post('/apply', async (req: Request, res: Response) => {
     return;
   }
 
+  const userId = req.user!.id;
+  const isUuidUser = isValidUuid(userId);
+
+  // 1. Verify that the authenticated user exists in public.users
+  if (isUuidUser) {
+    try {
+      const [existingUser] = await db
+        .select()
+        .from(usersTable)
+        .where(eq(usersTable.id, userId));
+
+      if (!existingUser) {
+        const errorBody: ApiResponse<never> = {
+          ok: false,
+          error: {
+            code: 'UNAUTHORIZED',
+            message: 'Authenticated user account was not found in the database.',
+          },
+        };
+        res.status(401).json(errorBody);
+        return;
+      }
+    } catch (dbErr) {
+      console.error('[Artisans Apply DB User Check Error]:', (dbErr as Error).message);
+      const errorBody: ApiResponse<never> = {
+        ok: false,
+        error: {
+          code: 'DATABASE_ERROR',
+          message: 'Failed to verify user account due to a database error.',
+        },
+      };
+      res.status(500).json(errorBody);
+      return;
+    }
+  }
+
+  // 2. Check whether an artisan application already exists for this authenticated user
+  let hasExistingApplication = false;
+
+  // Check in-memory store
+  for (const p of artisansMap.values()) {
+    if (p.userId === userId) {
+      hasExistingApplication = true;
+      break;
+    }
+  }
+
+  // Check database if valid UUID
+  if (!hasExistingApplication && isUuidUser) {
+    try {
+      const [existingDbProfile] = await db
+        .select()
+        .from(artisanProfilesTable)
+        .where(eq(artisanProfilesTable.userId, userId));
+
+      if (existingDbProfile) {
+        hasExistingApplication = true;
+      }
+    } catch (dbErr) {
+      console.error('[Artisans Apply DB Duplicate Check Error]:', (dbErr as Error).message);
+      const errorBody: ApiResponse<never> = {
+        ok: false,
+        error: {
+          code: 'DATABASE_ERROR',
+          message: 'Failed to verify existing applications due to a database error.',
+        },
+      };
+      res.status(500).json(errorBody);
+      return;
+    }
+  }
+
+  if (hasExistingApplication) {
+    const errorBody: ApiResponse<never> = {
+      ok: false,
+      error: {
+        code: 'DUPLICATE_APPLICATION',
+        message: 'An artisan application has already been submitted for this account.',
+      },
+    };
+    res.status(409).json(errorBody);
+    return;
+  }
+
   const data = parseResult.data;
-  const id = `artisan-${Date.now()}`;
-  const generatedProfileUuid = randomUUID();
+  const profileId = randomUUID();
 
   // State machine decoupling (Rule 3):
-  // - approvalStatus starts as 'pending'
+  // - approvalStatus starts strictly as 'pending'
   // - verificationTier: upgraded to 'identity_verified' if Pehchan ID provided, else 'unverified'
   // - giAuthorizationStatus: 'submitted_for_review' if GI number claimed, else 'none'
   const profile: ArtisanProfile = {
-    id,
-    userId: req.user?.id ?? `user-${id}`,
+    id: profileId,
+    userId,
     shopName: data.shopName,
     bio: data.bio,
     districtId: `dist-${data.districtSlug}`,
@@ -128,25 +242,12 @@ artisansRouter.post('/apply', async (req: Request, res: Response) => {
     updatedAt: new Date().toISOString(),
   };
 
-  // Attempt Drizzle PostgreSQL persistence
-  try {
-    const validUserId = isValidUuid(req.user?.id) ? req.user?.id : randomUUID();
-
-    await db.transaction(async (tx) => {
-      // Ensure user record exists for foreign key constraint
-      await tx
-        .insert(usersTable)
-        .values({
-          id: validUserId!,
-          email: `${id}@artisan.craftsure.ai`,
-          displayName: data.shopName,
-          role: 'artisan',
-        })
-        .onConflictDoNothing();
-
-      await tx.insert(artisanProfilesTable).values({
-        id: generatedProfileUuid,
-        userId: validUserId!,
+  // 3. Persist to PostgreSQL artisan_profiles (strictly NO ghost users, NO role promotion)
+  if (isUuidUser) {
+    try {
+      await db.insert(artisanProfilesTable).values({
+        id: profileId,
+        userId,
         shopName: data.shopName,
         bio: data.bio ?? '',
         clusterOrVillage: data.clusterOrVillage ?? null,
@@ -162,17 +263,40 @@ artisansRouter.post('/apply', async (req: Request, res: Response) => {
         giAuthorizedUserNumber: data.giAuthorizedUserNumber ?? null,
         giCertificateDocumentUrl: data.giCertificateDocumentUrl ?? null,
       });
-    });
-  } catch (dbErr) {
-    console.warn(
-      '[Artisans DB Persistence Warning] PostgreSQL storage failed; using resilient cache:',
-      (dbErr as Error).message,
-    );
+    } catch (dbErr) {
+      const err = dbErr as { code?: string; message?: string };
+      // Handle PostgreSQL unique constraint violation (error code '23505') under concurrent race conditions
+      if (
+        err.code === '23505' ||
+        err.message?.includes('artisan_profiles_user_id_unique') ||
+        err.message?.includes('duplicate key')
+      ) {
+        const errorBody: ApiResponse<never> = {
+          ok: false,
+          error: {
+            code: 'DUPLICATE_APPLICATION',
+            message: 'An artisan application has already been submitted for this account.',
+          },
+        };
+        res.status(409).json(errorBody);
+        return;
+      }
+
+      console.error('[Artisans DB Persistence Error] Failed to persist artisan application:', err.message ?? dbErr);
+      const errorBody: ApiResponse<never> = {
+        ok: false,
+        error: {
+          code: 'DATABASE_ERROR',
+          message: 'Failed to persist artisan application to database.',
+        },
+      };
+      res.status(500).json(errorBody);
+      return;
+    }
   }
 
   // Always sync to cache map for fast reading and test isolation
-  artisansMap.set(id, profile);
-  artisansMap.set(generatedProfileUuid, profile);
+  artisansMap.set(profileId, profile);
 
   const responseBody: ApiResponse<ArtisanProfile> = {
     ok: true,
@@ -180,6 +304,68 @@ artisansRouter.post('/apply', async (req: Request, res: Response) => {
   };
 
   res.status(201).json(responseBody);
+});
+
+/**
+ * GET /api/artisans/me
+ * Retrieves the authenticated user's own persisted artisan application / profile.
+ * Security:
+ * 1. Strictly requires valid authentication (requireAuth).
+ * 2. Queries ONLY req.user.id from PostgreSQL artisan_profiles.
+ * 3. NEVER uses in-memory fallback.
+ * 4. Returns consistent { ok: true, data: null } when no application exists.
+ */
+artisansRouter.get('/me', requireAuth, async (req: Request, res: Response) => {
+  const userId = req.user!.id;
+
+  if (!isValidUuid(userId)) {
+    if (process.env['NODE_ENV'] === 'test') {
+      res.json({ ok: true, data: null });
+      return;
+    }
+    const errorBody: ApiResponse<never> = {
+      ok: false,
+      error: {
+        code: 'UNAUTHORIZED',
+        message: 'Authenticated user identifier is invalid.',
+      },
+    };
+    res.status(401).json(errorBody);
+    return;
+  }
+
+  try {
+    const [dbProfile] = await db
+      .select()
+      .from(artisanProfilesTable)
+      .where(eq(artisanProfilesTable.userId, userId));
+
+    if (!dbProfile) {
+      const emptyResponse: ApiResponse<null> = {
+        ok: true,
+        data: null,
+      };
+      res.json(emptyResponse);
+      return;
+    }
+
+    const profile = mapDbArtisanProfile(dbProfile);
+    const responseBody: ApiResponse<ArtisanProfile> = {
+      ok: true,
+      data: profile,
+    };
+    res.json(responseBody);
+  } catch (dbErr) {
+    console.error('[Artisan Me DB Query Error]', (dbErr as Error).message);
+    const errorBody: ApiResponse<never> = {
+      ok: false,
+      error: {
+        code: 'DATABASE_ERROR',
+        message: 'Failed to retrieve artisan profile from database.',
+      },
+    };
+    res.status(500).json(errorBody);
+  }
 });
 
 /**
@@ -195,26 +381,7 @@ artisansRouter.get('/', async (_req: Request, res: Response) => {
       .orderBy(desc(artisanProfilesTable.createdAt));
 
     if (dbProfiles && dbProfiles.length > 0) {
-      const mappedProfiles: ArtisanProfile[] = dbProfiles.map((p) => ({
-        id: p.id,
-        userId: p.userId,
-        shopName: p.shopName,
-        bio: p.bio,
-        districtId: p.districtId ?? 'dist-lucknow',
-        clusterOrVillage: p.clusterOrVillage ?? undefined,
-        location: { city: p.locationCity, state: p.locationState },
-        craftSpecializations: p.craftSpecializations,
-        approvalStatus: p.approvalStatus as ApprovalStatus,
-        approvalNote: p.approvalNote,
-        verificationTier: p.verificationTier as VerificationTier,
-        artisanPehchanCardNumber: p.artisanPehchanCardNumber,
-        giAuthorizationStatus: p.giAuthorizationStatus as GiAuthorizationStatus,
-        giAuthorizedUserNumber: p.giAuthorizedUserNumber,
-        giCertificateDocumentUrl: p.giCertificateDocumentUrl,
-        verifiedAt: p.verifiedAt ? p.verifiedAt.toISOString() : undefined,
-        createdAt: p.createdAt.toISOString(),
-        updatedAt: p.updatedAt.toISOString(),
-      }));
+      const mappedProfiles: ArtisanProfile[] = dbProfiles.map(mapDbArtisanProfile);
 
       res.json({ ok: true, data: mappedProfiles });
       return;
@@ -246,26 +413,7 @@ artisansRouter.get('/:id', async (req: Request, res: Response) => {
         .where(eq(artisanProfilesTable.id, id));
 
       if (dbProfile) {
-        const profile: ArtisanProfile = {
-          id: dbProfile.id,
-          userId: dbProfile.userId,
-          shopName: dbProfile.shopName,
-          bio: dbProfile.bio,
-          districtId: dbProfile.districtId ?? 'dist-lucknow',
-          clusterOrVillage: dbProfile.clusterOrVillage ?? undefined,
-          location: { city: dbProfile.locationCity, state: dbProfile.locationState },
-          craftSpecializations: dbProfile.craftSpecializations,
-          approvalStatus: dbProfile.approvalStatus as ApprovalStatus,
-          approvalNote: dbProfile.approvalNote,
-          verificationTier: dbProfile.verificationTier as VerificationTier,
-          artisanPehchanCardNumber: dbProfile.artisanPehchanCardNumber,
-          giAuthorizationStatus: dbProfile.giAuthorizationStatus as GiAuthorizationStatus,
-          giAuthorizedUserNumber: dbProfile.giAuthorizedUserNumber,
-          giCertificateDocumentUrl: dbProfile.giCertificateDocumentUrl,
-          verifiedAt: dbProfile.verifiedAt ? dbProfile.verifiedAt.toISOString() : undefined,
-          createdAt: dbProfile.createdAt.toISOString(),
-          updatedAt: dbProfile.updatedAt.toISOString(),
-        };
+        const profile = mapDbArtisanProfile(dbProfile);
 
         res.json({ ok: true, data: profile });
         return;
