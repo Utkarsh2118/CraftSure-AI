@@ -93,6 +93,10 @@ describe('authenticateToken middleware', () => {
     });
 
     it('strictly rejects inherited object-property tokens (prototype pollution safety)', async () => {
+      const verifySpy = vi.spyOn(supabaseLib, 'verifySupabaseToken').mockResolvedValue({
+        user: null,
+        error: new Error('Invalid or expired token'),
+      });
       const inheritedProps = ['toString', 'valueOf', 'constructor', '__proto__', 'isPrototypeOf'];
 
       for (const prop of inheritedProps) {
@@ -109,6 +113,9 @@ describe('authenticateToken middleware', () => {
         expect(req.user).toBeUndefined();
         expect(nextCalled).toBe(true);
       }
+
+      // Ensures own-property check bypassed DEMO_TOKENS and fell through to token verification
+      expect(verifySpy).toHaveBeenCalledTimes(inheritedProps.length);
     });
   });
 

@@ -22,9 +22,10 @@ function initSupabaseAuthClient(): SupabaseClient | null {
         persistSession: false,
       },
     });
-  } catch {
+  } catch (err) {
     // Never expose secrets or sensitive details in logs
-    console.warn('[Supabase Client Init Warning] Could not initialize Supabase auth client.');
+    const message = err instanceof Error ? err.message : 'Unknown initialization error';
+    console.warn(`[Supabase Client Init Warning] Could not initialize Supabase auth client: ${message}`);
     return null;
   }
 }
