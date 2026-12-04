@@ -1,15 +1,56 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import crypto from 'crypto';
 import { createApp } from '../../app';
+import { db } from '../../database';
 import { ordersMap } from '../orders/orders.router';
+import { razorpayClient } from './payments.service';
 import { env } from '../../config/env';
 
 describe('Payments API Routes (/api/payments)', () => {
   const app = createApp();
 
   beforeEach(() => {
+    vi.restoreAllMocks();
     ordersMap.clear();
+
+    // Isolate DB queries from live PostgreSQL/Supabase pooler
+    vi.spyOn(db, 'select').mockImplementation((() => ({
+      from: vi.fn().mockImplementation(() => ({
+        where: vi.fn().mockResolvedValue([]),
+      })),
+    })) as unknown as typeof db.select);
+
+    vi.spyOn(db, 'transaction').mockImplementation(async (callback) => {
+      const mockTx = {
+        insert: vi.fn().mockImplementation(() => ({
+          values: vi.fn().mockImplementation(() =>
+            Object.assign(Promise.resolve(undefined), {
+              onConflictDoNothing: vi.fn().mockResolvedValue(undefined),
+            }),
+          ),
+        })),
+      };
+      return await callback(mockTx as unknown as Parameters<typeof callback>[0]);
+    });
+
+    vi.spyOn(db, 'update').mockImplementation((() => ({
+      set: vi.fn().mockImplementation(() => ({
+        where: vi.fn().mockResolvedValue(undefined),
+      })),
+    })) as unknown as typeof db.update);
+
+    if (razorpayClient) {
+      vi.spyOn(razorpayClient.orders, 'create').mockImplementation(
+        (async () => ({
+          id: `order_mock_${Math.random().toString(36).substring(2, 12)}`,
+        })) as unknown as typeof razorpayClient.orders.create,
+      );
+    }
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   describe('POST /api/payments/create-order', () => {
