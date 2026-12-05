@@ -31,7 +31,7 @@ import {
   filterProducts,
 } from '../data/catalogue';
 
-const API_BASE = process.env['NEXT_PUBLIC_API_URL'] ?? 'http://localhost:4000/api';
+const API_BASE = process.env.NEXT_PUBLIC_API_URL?.trim() || 'http://localhost:4000/api';
 
 /**
  * Structured API client error representing HTTP 4xx or backend rejections.
