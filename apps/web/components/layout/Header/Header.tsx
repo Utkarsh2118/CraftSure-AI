@@ -1,3 +1,4 @@
+
 'use client';
 
 import { useState } from 'react';
@@ -6,16 +7,18 @@ import { Search, Heart, ShoppingBag, Menu, X } from 'lucide-react';
 import { useAuth } from '@/lib/auth/AuthContext';
 import styles from './Header.module.css';
 
-/**
- * Site-wide header with responsive role-aware navigation and accessible interaction.
- */
 export function Header() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const { user, profile, artisanProfile, signOut } = useAuth();
 
-  const isAdmin = profile?.role === 'store_admin' || profile?.role === 'platform_admin';
+  const isAdmin =
+    profile?.role === 'store_admin' ||
+    profile?.role === 'platform_admin';
+
   const isApprovedArtisan =
-    profile?.role === 'artisan' && artisanProfile?.approvalStatus === 'approved';
+    profile?.role === 'artisan' &&
+    artisanProfile?.approvalStatus === 'approved';
+
   const showApplyLink = !isAdmin && !isApprovedArtisan;
 
   const displayName =
@@ -29,59 +32,85 @@ export function Header() {
   return (
     <header className={styles.header} role="banner">
       <div className={styles.inner}>
+
         {/* Brand */}
-        <Link href="/" className={styles.brand} aria-label="CraftSure AI — Go to homepage">
+        <Link
+          href="/"
+          className={styles.brand}
+          aria-label="CraftSure AI — Go to homepage"
+        >
           <span className={styles.brandName}>CraftSure</span>
           <span className={styles.brandAi} aria-hidden="true">
             AI
           </span>
         </Link>
 
-        {/* Primary navigation */}
+        {/* Desktop Navigation */}
         <nav className={styles.nav} aria-label="Main navigation">
           <Link href="/browse" className={styles.navLink}>
             Browse
           </Link>
+
           <Link href="/districts" className={styles.navLink}>
             Districts
           </Link>
+
           <Link href="/crafts" className={styles.navLink}>
             Crafts
           </Link>
+
           {isApprovedArtisan && (
             <Link href="/artisan/dashboard" className={styles.navLink}>
               Artisan Studio
             </Link>
           )}
-          {isAdmin && (
-            <Link href="/admin" className={styles.navLink}>
-              Admin Console
-            </Link>
-          )}
+
           {showApplyLink && (
             <Link href="/artisan/apply" className={styles.navLink}>
               Sell with Us
             </Link>
           )}
+
           <Link href="/about" className={styles.navLink}>
             About
           </Link>
         </nav>
 
-        {/* Actions */}
+        {/* Header Actions */}
         <div className={styles.actions}>
-          <Link href="/search" className={styles.iconButton} aria-label="Search products">
+          <Link
+            href="/search"
+            className={styles.iconButton}
+            aria-label="Search products"
+          >
             <Search size={20} aria-hidden="true" />
           </Link>
-          <Link href="/saved" className={styles.iconButton} aria-label="Saved items">
+
+          <Link
+            href="/saved"
+            className={styles.iconButton}
+            aria-label="Saved items"
+          >
             <Heart size={20} aria-hidden="true" />
           </Link>
-          <Link href="/cart" className={styles.iconButton} aria-label="Shopping cart">
+
+          <Link
+            href="/cart"
+            className={styles.iconButton}
+            aria-label="Shopping cart"
+          >
             <ShoppingBag size={20} aria-hidden="true" />
           </Link>
+
+          {/* Admin Button - Next to Sign In */}
+          <Link href="/admin" className={styles.adminLink}>
+            Admin
+          </Link>
+
           {isSignedIn ? (
             <div className={styles.userProfile}>
               <span className={styles.userName}>{displayName}</span>
+
               <button
                 type="button"
                 onClick={() => void signOut()}
@@ -98,25 +127,26 @@ export function Header() {
           )}
         </div>
 
-        {/* Mobile menu trigger */}
+        {/* Mobile Menu Button */}
         <button
+          type="button"
           className={styles.menuButton}
-          aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+          onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+          aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
           aria-expanded={mobileMenuOpen}
           aria-controls="mobile-nav"
-          type="button"
-          onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
         >
-          {mobileMenuOpen ? (
-            <X size={22} aria-hidden="true" />
-          ) : (
-            <Menu size={22} aria-hidden="true" />
-          )}
+          {mobileMenuOpen ? <X size={22} /> : <Menu size={22} />}
         </button>
       </div>
 
+      {/* Mobile Navigation */}
       {mobileMenuOpen && (
-        <nav id="mobile-nav" className={styles.mobileMenu} aria-label="Mobile navigation">
+        <nav
+          id="mobile-nav"
+          className={styles.mobileMenu}
+          aria-label="Mobile navigation"
+        >
           <Link
             href="/browse"
             className={styles.navLink}
@@ -124,6 +154,7 @@ export function Header() {
           >
             Browse
           </Link>
+
           <Link
             href="/districts"
             className={styles.navLink}
@@ -131,6 +162,7 @@ export function Header() {
           >
             Districts
           </Link>
+
           <Link
             href="/crafts"
             className={styles.navLink}
@@ -138,6 +170,7 @@ export function Header() {
           >
             Crafts
           </Link>
+
           {isApprovedArtisan && (
             <Link
               href="/artisan/dashboard"
@@ -147,15 +180,7 @@ export function Header() {
               Artisan Studio
             </Link>
           )}
-          {isAdmin && (
-            <Link
-              href="/admin"
-              className={styles.navLink}
-              onClick={() => setMobileMenuOpen(false)}
-            >
-              Admin Console
-            </Link>
-          )}
+
           {showApplyLink && (
             <Link
               href="/artisan/apply"
@@ -165,6 +190,7 @@ export function Header() {
               Sell with Us
             </Link>
           )}
+
           <Link
             href="/about"
             className={styles.navLink}
@@ -172,29 +198,39 @@ export function Header() {
           >
             About
           </Link>
-          {isSignedIn ? (
-            <button
-              type="button"
-              className={styles.navLink}
-              style={{ background: 'none', border: 'none', textAlign: 'left', cursor: 'pointer', padding: 0 }}
-              onClick={() => {
-                void signOut();
-                setMobileMenuOpen(false);
-              }}
-            >
-              Sign out ({displayName})
-            </button>
-          ) : (
+
+          <Link
+            href="/admin"
+            className={styles.adminLink}
+            onClick={() => setMobileMenuOpen(false)}
+          >
+            Admin
+          </Link>
+
+          {!isSignedIn ? (
             <Link
               href="/auth/sign-in"
-              className={styles.navLink}
+              className={styles.signIn}
               onClick={() => setMobileMenuOpen(false)}
             >
               Sign in
             </Link>
+          ) : (
+            <button
+              type="button"
+              className={styles.signOutBtn}
+              onClick={() => {
+                setMobileMenuOpen(false);
+                void signOut();
+              }}
+            >
+              Sign out
+            </button>
           )}
         </nav>
       )}
     </header>
   );
 }
+
+
