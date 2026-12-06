@@ -204,7 +204,6 @@ async function fetchWithFallback<T>(
 }
 
 // In-memory local fallback ledger for offline web mode
-const localOrdersFallback: Order[] = [];
 const localArtisansFallback: ArtisanProfile[] = [
   {
     id: 'artisan-lucknow-01',
@@ -353,104 +352,46 @@ export const api = {
     });
   },
 
-  // ── Orders API ──────────────────────────────────────────────────────────────
+  // ── Orders & Payments API ───────────────────────────────────────────────────
   async createPaymentOrder(
     payload: CreatePaymentOrderRequest,
     token?: string,
   ): Promise<CreatePaymentOrderResponse> {
-    return fetchWithFallback<CreatePaymentOrderResponse>(
-      `${API_BASE}/payments/create-order`,
-      () => ({
-        orderId: `CS-UP-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`,
-        razorpayOrderId: `order_mock_${Math.random().toString(36).substring(2, 12)}`,
-        amountInPaise: 285000,
-        currency: 'INR',
-        keyId: process.env['NEXT_PUBLIC_RAZORPAY_KEY_ID'] || 'rzp_test_mock_key',
-        buyerName: payload.buyerName,
-        buyerEmail: payload.buyerEmail,
-        buyerPhone: payload.buyerPhone,
-      }),
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        token,
-      },
-    );
+    return fetchAuthenticated<CreatePaymentOrderResponse>(`${API_BASE}/payments/create-order`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      token,
+    });
   },
 
   async verifyPayment(
     payload: VerifyPaymentRequest,
     token?: string,
   ): Promise<VerifyPaymentResponse> {
-    return fetchWithFallback<VerifyPaymentResponse>(
-      `${API_BASE}/payments/verify`,
-      () => ({
-        success: true,
-        orderId: payload.orderId,
-        status: 'confirmed',
-        paymentStatus: 'paid',
-      }),
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        token,
-      },
-    );
+    return fetchAuthenticated<VerifyPaymentResponse>(`${API_BASE}/payments/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      token,
+    });
   },
 
   async createOrder(payload: CreateOrderInput, token?: string): Promise<Order> {
-    return fetchWithFallback<Order>(
-      `${API_BASE}/orders`,
-      () => {
-        const subtotal = payload.lineItems.reduce(
-          (acc, it) => acc + it.snapshotPriceInPaise * it.quantity,
-          0,
-        );
-        const delivery = subtotal >= 200000 ? 0 : 15000;
-        const fallbackOrder: Order = {
-          id: `CS-UP-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`,
-          buyerId: 'buyer-demo-user',
-          lineItems: payload.lineItems.map((li) => ({
-            productId: li.productId,
-            quantity: li.quantity,
-            snapshotPriceInPaise: li.snapshotPriceInPaise,
-            snapshotTitle: li.snapshotTitle,
-            snapshotImageUrl: li.snapshotImageUrl ?? null,
-          })),
-          status: 'pending',
-          shippingAddress: payload.shippingAddress,
-          totalInPaise: subtotal + delivery,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        };
-        localOrdersFallback.push(fallbackOrder);
-        return fallbackOrder;
-      },
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        token,
-      },
-    );
+    return fetchAuthenticated<Order>(`${API_BASE}/orders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      token,
+    });
   },
 
   async getOrders(token?: string): Promise<Order[]> {
-    return fetchWithFallback<Order[]>(
-      `${API_BASE}/orders`,
-      () => localOrdersFallback,
-      { token },
-    );
+    return fetchAuthenticated<Order[]>(`${API_BASE}/orders`, { token });
   },
 
   async getOrderById(id: string, token?: string): Promise<Order | null> {
-    return fetchWithFallback<Order | null>(
-      `${API_BASE}/orders/${id}`,
-      () => localOrdersFallback.find((o) => o.id === id) ?? null,
-      { token },
-    );
+    return fetchAuthenticated<Order | null>(`${API_BASE}/orders/${id}`, { token });
   },
 
   // ── Artisans API ────────────────────────────────────────────────────────────

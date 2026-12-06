@@ -14,6 +14,39 @@ import { db, ordersTable, orderItemsTable, productsTable } from '../../database'
 import { ordersMap } from '../orders/orders.router';
 import { DEMO_PRODUCTS } from '../products/products.router';
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const isValidUuid = (id?: string): id is string => typeof id === 'string' && UUID_REGEX.test(id);
+
+function getRazorpayKeySecret(): string {
+  const secret = env.RAZORPAY_KEY_SECRET?.trim();
+  if (secret) {
+    return secret;
+  }
+  if (process.env['NODE_ENV'] === 'test') {
+    return 'test_secret_12345';
+  }
+  throw new PaymentError(
+    'Payment verification is unavailable: Razorpay key secret is not configured.',
+    'PAYMENT_CONFIG_ERROR',
+    503,
+  );
+}
+
+function getRazorpayWebhookSecret(): string {
+  const secret = env.RAZORPAY_WEBHOOK_SECRET?.trim();
+  if (secret) {
+    return secret;
+  }
+  if (process.env['NODE_ENV'] === 'test') {
+    return 'test_webhook_secret_12345';
+  }
+  throw new PaymentError(
+    'Webhook verification is unavailable: Razorpay webhook secret is not configured.',
+    'WEBHOOK_CONFIG_ERROR',
+    503,
+  );
+}
+
 export class PaymentError extends Error {
   public readonly code: string;
   public readonly status: number;
@@ -52,20 +85,34 @@ export class PaymentsService {
    * Resolves authoritative product pricing strictly from backend data.
    * Rejects client-supplied prices or forged totals.
    */
-  public async getAuthoritativeProduct(productId: string): Promise<{
+  public async getAuthoritativeProduct(
+    productId: string,
+    requestedQuantity = 1,
+  ): Promise<{
     id: string;
     title: string;
     priceInPaise: number;
     imageUrl: string | null;
+    stockCount: number;
+    status: string;
   }> {
     // 1. Check in-memory demo catalogue first for instant resolution
     const demoProd = DEMO_PRODUCTS.find((p) => p.id === productId);
     if (demoProd) {
+      if (demoProd.status !== 'active' || demoProd.stockCount < requestedQuantity) {
+        throw new PaymentError(
+          `Product "${demoProd.title}" is currently unavailable or has insufficient stock.`,
+          'INSUFFICIENT_STOCK',
+          400,
+        );
+      }
       return {
         id: demoProd.id,
         title: demoProd.title,
         priceInPaise: demoProd.priceInPaise,
         imageUrl: demoProd.images[0]?.url ?? null,
+        stockCount: demoProd.stockCount,
+        status: demoProd.status,
       };
     }
 
@@ -77,15 +124,27 @@ export class PaymentsService {
         .where(eq(productsTable.id, productId));
 
       if (dbProduct) {
+        if (dbProduct.status !== 'active' || dbProduct.stockCount < requestedQuantity) {
+          throw new PaymentError(
+            `Product "${dbProduct.title}" is currently unavailable or has insufficient stock.`,
+            'INSUFFICIENT_STOCK',
+            400,
+          );
+        }
         return {
           id: dbProduct.id,
           title: dbProduct.title,
           priceInPaise: dbProduct.priceInPaise,
           imageUrl: null,
+          stockCount: dbProduct.stockCount,
+          status: dbProduct.status,
         };
       }
-    } catch {
-      // Offline fallback
+    } catch (err) {
+      if (err instanceof PaymentError) {
+        throw err;
+      }
+      // Offline fallback when product is absent from DB
     }
 
     throw new PaymentError(
@@ -93,6 +152,55 @@ export class PaymentsService {
       'PRODUCT_NOT_FOUND',
       404,
     );
+  }
+
+  /**
+   * Aggregates quantities per productId, validates stock/availability once per unique product,
+   * and returns authoritative server-priced line items.
+   */
+  public async resolveOrderLineItems(
+    lineItems: ReadonlyArray<{ productId: string; quantity: number }>,
+  ): Promise<{ items: OrderLineItem[]; subtotalPaise: number }> {
+    const totalQuantities = new Map<string, number>();
+    for (const item of lineItems) {
+      if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
+        throw new PaymentError(
+          `Invalid quantity for product ${item.productId}. Must be a positive integer.`,
+          'INVALID_QUANTITY',
+          400,
+        );
+      }
+      totalQuantities.set(
+        item.productId,
+        (totalQuantities.get(item.productId) ?? 0) + item.quantity,
+      );
+    }
+
+    const productCache = new Map<
+      string,
+      Awaited<ReturnType<PaymentsService['getAuthoritativeProduct']>>
+    >();
+    for (const [productId, combinedQty] of totalQuantities.entries()) {
+      const product = await this.getAuthoritativeProduct(productId, combinedQty);
+      productCache.set(productId, product);
+    }
+
+    const resolvedItems: OrderLineItem[] = [];
+    let subtotalPaise = 0;
+
+    for (const item of lineItems) {
+      const product = productCache.get(item.productId)!;
+      subtotalPaise += product.priceInPaise * item.quantity;
+      resolvedItems.push({
+        productId: product.id,
+        quantity: item.quantity,
+        snapshotPriceInPaise: product.priceInPaise,
+        snapshotTitle: product.title,
+        snapshotImageUrl: product.imageUrl,
+      });
+    }
+
+    return { items: resolvedItems, subtotalPaise };
   }
 
   /**
@@ -106,31 +214,10 @@ export class PaymentsService {
       throw new PaymentError('Order must contain at least one line item.', 'EMPTY_ORDER', 400);
     }
 
-    // Authoritative server-side calculation (Rule: Never trust frontend price)
-    const lineItemDetails: OrderLineItem[] = [];
-    let subtotalPaise = 0;
-
-    for (const item of payload.lineItems) {
-      if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
-        throw new PaymentError(
-          `Invalid quantity for product ${item.productId}. Must be a positive integer.`,
-          'INVALID_QUANTITY',
-          400,
-        );
-      }
-
-      const product = await this.getAuthoritativeProduct(item.productId);
-      const itemSubtotal = product.priceInPaise * item.quantity;
-      subtotalPaise += itemSubtotal;
-
-      lineItemDetails.push({
-        productId: product.id,
-        quantity: item.quantity,
-        snapshotPriceInPaise: product.priceInPaise,
-        snapshotTitle: product.title,
-        snapshotImageUrl: product.imageUrl,
-      });
-    }
+    // Authoritative server-side calculation with combined per-product stock check
+    const { items: lineItemDetails, subtotalPaise } = await this.resolveOrderLineItems(
+      payload.lineItems,
+    );
 
     // Delivery fee rule: Free above ₹2,000 (200,000 paise), else ₹120 (12,000 paise)
     const deliveryPaise = subtotalPaise >= 200000 ? 0 : 12000;
@@ -159,9 +246,15 @@ export class PaymentsService {
           502,
         );
       }
-    } else {
+    } else if (process.env['NODE_ENV'] === 'test') {
       // Deterministic test-mode mock order ID
       razorpayOrderId = `order_mock_${Math.random().toString(36).substring(2, 12)}`;
+    } else {
+      throw new PaymentError(
+        'Online payment gateway is not configured on the server.',
+        'PAYMENT_CONFIG_ERROR',
+        503,
+      );
     }
 
     const pendingOrder: Order = {
@@ -185,17 +278,16 @@ export class PaymentsService {
       updatedAt: new Date().toISOString(),
     };
 
-    // Store in fallback memory ledger
-    ordersMap.set(orderId, pendingOrder);
+    const validBuyerId = isValidUuid(buyerId) ? buyerId : null;
 
-    // Persist to PostgreSQL if available
+    // Persist to PostgreSQL (fail closed outside test environment)
     try {
       await db.transaction(async (tx) => {
         await tx
           .insert(ordersTable)
           .values({
             id: pendingOrder.id,
-            buyerId: null,
+            buyerId: validBuyerId,
             buyerName: payload.buyerName,
             buyerEmail: payload.buyerEmail,
             buyerPhone: payload.buyerPhone,
@@ -226,16 +318,29 @@ export class PaymentsService {
           });
         }
       });
-    } catch {
-      // Persistence warning - in-memory fallback already registered
+    } catch (dbErr) {
+      if (process.env['NODE_ENV'] !== 'test') {
+        throw new PaymentError(
+          `Failed to persist payment order: ${(dbErr as Error).message}`,
+          'DATABASE_ERROR',
+          500,
+        );
+      }
     }
+
+    // Store in memory ledger after persistence
+    ordersMap.set(orderId, pendingOrder);
+
+    const resolvedKeyId =
+      env.RAZORPAY_KEY_ID?.trim() ||
+      (process.env['NODE_ENV'] === 'test' ? 'rzp_test_mock_key' : '');
 
     return {
       orderId,
       razorpayOrderId,
       amountInPaise: totalInPaise,
       currency: 'INR',
-      keyId: env.RAZORPAY_KEY_ID || 'rzp_test_mock_key',
+      keyId: resolvedKeyId,
       buyerName: payload.buyerName,
       buyerEmail: payload.buyerEmail,
       buyerPhone: payload.buyerPhone,
@@ -296,6 +401,15 @@ export class PaymentsService {
       throw new PaymentError(`Order "${orderId}" not found.`, 'ORDER_NOT_FOUND', 404);
     }
 
+    // Bind Razorpay order ID strictly to the application order record
+    if (!existingOrder.razorpayOrderId || existingOrder.razorpayOrderId !== razorpayOrderId) {
+      throw new PaymentError(
+        'Razorpay order ID does not match the specified order.',
+        'ORDER_MISMATCH',
+        400,
+      );
+    }
+
     // Idempotency: If order is already paid, return confirmed success immediately
     if (existingOrder.paymentStatus === 'paid') {
       return {
@@ -306,8 +420,8 @@ export class PaymentsService {
       };
     }
 
-    // Verify HMAC SHA256 signature
-    const secret = env.RAZORPAY_KEY_SECRET || 'test_secret_12345';
+    // Verify HMAC SHA256 signature (fail closed when secret is missing outside tests)
+    const secret = getRazorpayKeySecret();
     const body = `${razorpayOrderId}|${razorpayPaymentId}`;
     const expectedSignature = crypto.createHmac('sha256', secret).update(body).digest('hex');
 
@@ -337,8 +451,6 @@ export class PaymentsService {
       updatedAt: verifiedTimestamp,
     };
 
-    ordersMap.set(orderId, updatedOrder);
-
     try {
       await db
         .update(ordersTable)
@@ -351,9 +463,17 @@ export class PaymentsService {
           updatedAt: new Date(),
         })
         .where(eq(ordersTable.id, orderId));
-    } catch {
-      // Ledger updated
+    } catch (dbErr) {
+      if (process.env['NODE_ENV'] !== 'test') {
+        throw new PaymentError(
+          `Failed to persist verified payment status: ${(dbErr as Error).message}`,
+          'DATABASE_ERROR',
+          500,
+        );
+      }
     }
+
+    ordersMap.set(orderId, updatedOrder);
 
     return {
       success: true,
@@ -371,7 +491,7 @@ export class PaymentsService {
     signature: string | undefined,
     payload: Record<string, unknown>,
   ): Promise<{ processed: boolean; reason?: string }> {
-    const webhookSecret = env.RAZORPAY_WEBHOOK_SECRET || 'test_webhook_secret_12345';
+    const webhookSecret = getRazorpayWebhookSecret();
 
     if (!signature) {
       throw new PaymentError('Missing Razorpay webhook signature header.', 'MISSING_SIGNATURE', 400);
@@ -471,8 +591,6 @@ export class PaymentsService {
         updatedAt: verifiedTimestamp,
       };
 
-      ordersMap.set(targetOrder.id, updatedOrder);
-
       try {
         await db
           .update(ordersTable)
@@ -484,9 +602,17 @@ export class PaymentsService {
             updatedAt: new Date(),
           })
           .where(eq(ordersTable.id, targetOrder.id));
-      } catch {
-        // Fallback
+      } catch (dbErr) {
+        if (process.env['NODE_ENV'] !== 'test') {
+          throw new PaymentError(
+            `Failed to persist webhook payment status: ${(dbErr as Error).message}`,
+            'DATABASE_ERROR',
+            500,
+          );
+        }
       }
+
+      ordersMap.set(targetOrder.id, updatedOrder);
 
       return { processed: true, reason: 'Payment captured and order confirmed' };
     }

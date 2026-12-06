@@ -32,7 +32,37 @@ describe('Web API Client (apps/web/lib/api/client)', () => {
   });
 
   describe('Orders API Client Integration', () => {
-    it('creates an order with integer paise calculations', async () => {
+    it('creates an order with integer paise calculations and forwards Authorization token', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          data: {
+            id: 'CS-UP-2026-123456',
+            buyerId: 'usr-buyer-1',
+            status: 'confirmed',
+            totalInPaise: 900000,
+            shippingAddress: {
+              line1: '12 Hazratganj',
+              city: 'Lucknow',
+              state: 'Uttar Pradesh',
+              pincode: '226001',
+              country: 'India',
+            },
+            lineItems: [
+              {
+                productId: 'prod-chikankari-kurta-01',
+                quantity: 2,
+                snapshotPriceInPaise: 450000,
+                snapshotTitle: 'Handcrafted Chikankari Kurta',
+              },
+            ],
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+        }),
+      } as Response);
+
       const payload = {
         buyerName: 'Priya Sharma',
         buyerEmail: 'priya@example.in',
@@ -54,19 +84,39 @@ describe('Web API Client (apps/web/lib/api/client)', () => {
         ],
       };
 
-      const order = await api.createOrder(payload);
+      const order = await api.createOrder(payload, 'jwt-buyer-01');
       expect(order).toBeDefined();
       expect(order.id).toMatch(/^CS-UP-/);
-      expect(order.status).toBe('pending');
+      expect(order.status).toBe('confirmed');
       expect(typeof order.totalInPaise).toBe('number');
       expect(Number.isInteger(order.totalInPaise)).toBe(true);
-      // 2 * 450000 = 900000 paise (>= 200,000 threshold so free delivery)
       expect(order.totalInPaise).toBe(900000);
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining('/orders'),
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: 'Bearer jwt-buyer-01',
+          }),
+        }),
+      );
     });
 
-    it('retrieves orders list', async () => {
-      const orders = await api.getOrders();
+    it('retrieves orders list with Authorization token', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ ok: true, data: [] }),
+      } as Response);
+
+      const orders = await api.getOrders('jwt-buyer-01');
       expect(Array.isArray(orders)).toBe(true);
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining('/orders'),
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: 'Bearer jwt-buyer-01',
+          }),
+        }),
+      );
     });
 
     it('throws ApiClientError when backend rejects order with 400 validation error', async () => {

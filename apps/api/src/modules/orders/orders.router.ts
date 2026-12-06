@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { eq, desc } from 'drizzle-orm';
 import type { ApiResponse, Order, OrderLineItem, OrderStatus } from '@craftsure/shared-types';
 import { db, ordersTable, orderItemsTable, usersTable } from '../../database';
+import { requireAuth } from '../../middleware/authenticate';
+import { paymentsService, PaymentError } from '../payments/payments.service';
 
 export const ordersRouter: Router = Router();
 
@@ -12,6 +14,7 @@ export const ordersMap = new Map<string, Order>();
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const isValidUuid = (id?: string): id is string => typeof id === 'string' && UUID_REGEX.test(id);
+const isAdminRole = (role?: string): boolean => role === 'store_admin' || role === 'platform_admin';
 
 const addressSchema = z.object({
   line1: z.string().min(3),
@@ -23,10 +26,10 @@ const addressSchema = z.object({
 });
 
 const lineItemSchema = z.object({
-  productId: z.string(),
+  productId: z.string().min(1),
   quantity: z.number().int().positive(),
-  snapshotPriceInPaise: z.number().int().nonnegative(),
-  snapshotTitle: z.string().min(1),
+  snapshotPriceInPaise: z.number().int().nonnegative().optional(),
+  snapshotTitle: z.string().min(1).optional(),
   snapshotImageUrl: z.string().nullable().optional(),
 });
 
@@ -36,7 +39,7 @@ const createOrderSchema = z.object({
   buyerPhone: z.string().min(10),
   shippingAddress: addressSchema,
   lineItems: z.array(lineItemSchema).min(1, 'Order must contain at least one item'),
-  paymentMethod: z.enum(['upi', 'card', 'cod']).default('upi'),
+  paymentMethod: z.enum(['upi', 'card', 'cod']).default('cod'),
 });
 
 /**
@@ -61,30 +64,51 @@ ordersRouter.post('/', async (req: Request, res: Response) => {
 
   const data = parseResult.data;
 
-  // Strict integer paise calculations (Non-negotiable Rule 1)
-  const subtotalPaise = data.lineItems.reduce(
-    (sum, item) => sum + Math.round(item.snapshotPriceInPaise) * item.quantity,
-    0,
-  );
+  // Reject direct unpaid UPI/Card confirmation attempts; online payments must use /api/payments/*
+  if (data.paymentMethod !== 'cod') {
+    res.status(400).json({
+      ok: false,
+      error: {
+        code: 'PAYMENT_REQUIRED',
+        message:
+          'Online payments (UPI/Card) must be initiated via /api/payments/create-order and verified before confirmation.',
+      },
+    } satisfies ApiResponse<never>);
+    return;
+  }
+
+  // Authoritative server-side product, combined stock & price resolution (never trust client prices)
+  let orderLineItems: OrderLineItem[] = [];
+  let subtotalPaise = 0;
+
+  try {
+    const resolved = await paymentsService.resolveOrderLineItems(data.lineItems);
+    orderLineItems = resolved.items;
+    subtotalPaise = resolved.subtotalPaise;
+  } catch (err) {
+    if (err instanceof PaymentError) {
+      res.status(err.status).json({
+        ok: false,
+        error: { code: err.code, message: err.message },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+    throw err;
+  }
+
   // Free delivery above ₹2,000 (200,000 paise), else ₹120 (12,000 paise)
   const deliveryPaise = subtotalPaise >= 200000 ? 0 : 12000;
   const totalInPaise = subtotalPaise + deliveryPaise;
 
   const orderId = `CS-UP-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
 
-  const orderLineItems: OrderLineItem[] = data.lineItems.map((item) => ({
-    productId: item.productId,
-    quantity: item.quantity,
-    snapshotPriceInPaise: Math.round(item.snapshotPriceInPaise),
-    snapshotTitle: item.snapshotTitle,
-    snapshotImageUrl: item.snapshotImageUrl ?? null,
-  }));
-
   const order: Order = {
     id: orderId,
     buyerId: req.user?.id ?? 'guest-buyer',
     lineItems: orderLineItems,
     status: 'confirmed',
+    paymentMethod: data.paymentMethod,
+    paymentStatus: 'pending',
     shippingAddress: {
       line1: data.shippingAddress.line1,
       line2: data.shippingAddress.line2,
@@ -105,14 +129,14 @@ ordersRouter.post('/', async (req: Request, res: Response) => {
 
     await db.transaction(async (tx) => {
       // Ensure user record exists if buyerId is provided to satisfy foreign key
-      if (validBuyerId) {
+      if (validBuyerId && req.user) {
         await tx
           .insert(usersTable)
           .values({
             id: validBuyerId,
-            email: data.buyerEmail,
-            displayName: data.buyerName,
-            role: 'buyer',
+            email: req.user.email,
+            displayName: req.user.displayName ?? data.buyerName,
+            role: req.user.role,
           })
           .onConflictDoNothing();
       }
@@ -134,16 +158,17 @@ ordersRouter.post('/', async (req: Request, res: Response) => {
         deliveryInPaise: deliveryPaise,
         totalInPaise: totalInPaise,
         paymentMethod: data.paymentMethod,
+        paymentStatus: 'pending',
         createdAt: new Date(),
         updatedAt: new Date(),
       });
 
-      for (const item of data.lineItems) {
+      for (const item of orderLineItems) {
         await tx.insert(orderItemsTable).values({
           orderId,
           productId: item.productId,
           quantity: item.quantity,
-          snapshotPriceInPaise: Math.round(item.snapshotPriceInPaise),
+          snapshotPriceInPaise: item.snapshotPriceInPaise,
           snapshotTitle: item.snapshotTitle,
           snapshotImageUrl: item.snapshotImageUrl ?? null,
           createdAt: new Date(),
@@ -153,11 +178,20 @@ ordersRouter.post('/', async (req: Request, res: Response) => {
 
     persistedInDb = true;
   } catch (dbErr) {
-    // Log persistence warning and maintain offline resilience
     console.warn(
-      '[Orders DB Persistence Warning] PostgreSQL storage failed; utilizing resilient ledger:',
+      '[Orders DB Persistence Warning] PostgreSQL storage failed:',
       (dbErr as Error).message,
     );
+    if (process.env['NODE_ENV'] !== 'test') {
+      res.status(500).json({
+        ok: false,
+        error: {
+          code: 'DATABASE_ERROR',
+          message: 'Failed to persist order to the database. Please try again.',
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
   }
 
   // Always sync to cache ledger for ultra-fast reading and test isolation
@@ -176,59 +210,84 @@ ordersRouter.post('/', async (req: Request, res: Response) => {
 
 /**
  * GET /api/orders
- * Retrieves all orders for the current authenticated user or returns recent orders.
+ * Retrieves orders scoped strictly to the authenticated buyer, or all orders for admins.
  */
-ordersRouter.get('/', async (req: Request, res: Response) => {
-  const userId = req.user?.id;
+ordersRouter.get('/', requireAuth, async (req: Request, res: Response) => {
+  const authUser = req.user!;
+  const isAdmin = isAdminRole(authUser.role);
 
   try {
-    const dbOrders = isValidUuid(userId)
-      ? await db
-          .select()
-          .from(ordersTable)
-          .where(eq(ordersTable.buyerId, userId))
-          .orderBy(desc(ordersTable.createdAt))
-      : await db.select().from(ordersTable).orderBy(desc(ordersTable.createdAt));
+    if (isAdmin || isValidUuid(authUser.id)) {
+      const dbOrders = isAdmin
+        ? await db.select().from(ordersTable).orderBy(desc(ordersTable.createdAt))
+        : await db
+            .select()
+            .from(ordersTable)
+            .where(eq(ordersTable.buyerId, authUser.id))
+            .orderBy(desc(ordersTable.createdAt));
 
-    if (dbOrders && dbOrders.length > 0) {
-      const allOrders: Order[] = [];
-      for (const o of dbOrders) {
-        const items = await db.select().from(orderItemsTable).where(eq(orderItemsTable.orderId, o.id));
-        allOrders.push({
-          id: o.id,
-          buyerId: o.buyerId ?? 'guest-buyer',
-          status: o.status as OrderStatus,
-          lineItems: items.map((i) => ({
-            productId: i.productId ?? '',
-            quantity: i.quantity,
-            snapshotPriceInPaise: i.snapshotPriceInPaise,
-            snapshotTitle: i.snapshotTitle,
-            snapshotImageUrl: i.snapshotImageUrl,
-          })),
-          shippingAddress: {
-            line1: o.shippingAddressLine1,
-            line2: o.shippingAddressLine2 ?? undefined,
-            city: o.shippingCity,
-            state: o.shippingState,
-            pincode: o.shippingPincode,
-            country: o.shippingCountry,
-          },
-          totalInPaise: o.totalInPaise,
-          createdAt: o.createdAt.toISOString(),
-          updatedAt: o.updatedAt.toISOString(),
-        });
+      if (dbOrders && dbOrders.length > 0) {
+        const allOrders: Order[] = [];
+        for (const o of dbOrders) {
+          const items = await db
+            .select()
+            .from(orderItemsTable)
+            .where(eq(orderItemsTable.orderId, o.id));
+          allOrders.push({
+            id: o.id,
+            buyerId: o.buyerId ?? 'guest-buyer',
+            status: o.status as OrderStatus,
+            paymentMethod: o.paymentMethod,
+            paymentStatus: o.paymentStatus as 'pending' | 'paid' | 'failed' | 'refunded',
+            lineItems: items.map((i) => ({
+              productId: i.productId ?? '',
+              quantity: i.quantity,
+              snapshotPriceInPaise: i.snapshotPriceInPaise,
+              snapshotTitle: i.snapshotTitle,
+              snapshotImageUrl: i.snapshotImageUrl,
+            })),
+            shippingAddress: {
+              line1: o.shippingAddressLine1,
+              line2: o.shippingAddressLine2 ?? undefined,
+              city: o.shippingCity,
+              state: o.shippingState,
+              pincode: o.shippingPincode,
+              country: o.shippingCountry,
+            },
+            totalInPaise: o.totalInPaise,
+            createdAt: o.createdAt.toISOString(),
+            updatedAt: o.updatedAt.toISOString(),
+          });
+        }
+
+        res.json({ ok: true, data: allOrders });
+        return;
       }
 
-      res.json({ ok: true, data: allOrders });
-      return;
+      if (process.env['NODE_ENV'] !== 'test') {
+        res.json({ ok: true, data: [] });
+        return;
+      }
     }
   } catch (err) {
     console.warn('[Orders DB Query Warning]', (err as Error).message);
+    if (process.env['NODE_ENV'] !== 'test') {
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to retrieve orders from database.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
   }
 
-  // Fallback to in-memory ledger
+  // Test-only in-memory ledger fallback, strictly scoped to owner or admin
+  if (process.env['NODE_ENV'] !== 'test') {
+    res.json({ ok: true, data: [] });
+    return;
+  }
+
   const ordersList = Array.from(ordersMap.values());
-  const filtered = userId ? ordersList.filter((o) => o.buyerId === userId) : ordersList;
+  const filtered = isAdmin ? ordersList : ordersList.filter((o) => o.buyerId === authUser.id);
 
   res.json({
     ok: true,
@@ -238,20 +297,35 @@ ordersRouter.get('/', async (req: Request, res: Response) => {
 
 /**
  * GET /api/orders/:id
- * Retrieves an order by its ID from PostgreSQL or resilient ledger.
+ * Retrieves a single order if owned by the authenticated user or requested by an admin.
  */
-ordersRouter.get('/:id', async (req: Request, res: Response) => {
+ordersRouter.get('/:id', requireAuth, async (req: Request, res: Response) => {
+  const authUser = req.user!;
+  const isAdmin = isAdminRole(authUser.role);
   const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
 
   // Attempt database retrieval
   try {
     const [dbOrder] = await db.select().from(ordersTable).where(eq(ordersTable.id, id));
     if (dbOrder) {
+      if (!isAdmin && dbOrder.buyerId !== authUser.id) {
+        res.status(403).json({
+          ok: false,
+          error: {
+            code: 'FORBIDDEN',
+            message: 'You do not have permission to access this order.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
       const dbItems = await db.select().from(orderItemsTable).where(eq(orderItemsTable.orderId, id));
       const order: Order = {
         id: dbOrder.id,
         buyerId: dbOrder.buyerId ?? 'guest-buyer',
         status: dbOrder.status as OrderStatus,
+        paymentMethod: dbOrder.paymentMethod,
+        paymentStatus: dbOrder.paymentStatus as 'pending' | 'paid' | 'failed' | 'refunded',
         lineItems: dbItems.map((item) => ({
           productId: item.productId ?? '',
           quantity: item.quantity,
@@ -277,10 +351,17 @@ ordersRouter.get('/:id', async (req: Request, res: Response) => {
     }
   } catch (err) {
     console.warn('[Orders DB Query Warning]', (err as Error).message);
+    if (process.env['NODE_ENV'] !== 'test') {
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to retrieve order from database.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
   }
 
-  // Fallback to in-memory ledger
-  const cachedOrder = ordersMap.get(id);
+  // Fallback to in-memory ledger in test environment only
+  const cachedOrder = process.env['NODE_ENV'] === 'test' ? ordersMap.get(id) : undefined;
   if (!cachedOrder) {
     const errorBody: ApiResponse<never> = {
       ok: false,
@@ -290,6 +371,17 @@ ordersRouter.get('/:id', async (req: Request, res: Response) => {
       },
     };
     res.status(404).json(errorBody);
+    return;
+  }
+
+  if (!isAdmin && cachedOrder.buyerId !== authUser.id) {
+    res.status(403).json({
+      ok: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: 'You do not have permission to access this order.',
+      },
+    } satisfies ApiResponse<never>);
     return;
   }
 
