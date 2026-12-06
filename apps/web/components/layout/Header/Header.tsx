@@ -102,10 +102,12 @@ export function Header() {
             <ShoppingBag size={20} aria-hidden="true" />
           </Link>
 
-          {/* Admin Button - Next to Sign In */}
-          <Link href="/admin" className={styles.adminLink}>
-            Admin
-          </Link>
+   {/* Admin Button - Next to Sign In */}
+{isAdmin && (
+  <Link href="/admin" className={styles.adminLink}>
+    Admin Console
+  </Link>
+)}
 
           {isSignedIn ? (
             <div className={styles.userProfile}>
