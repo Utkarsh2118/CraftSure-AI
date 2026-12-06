@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { ShieldCheck, CheckCircle2, ArrowRight, AlertCircle } from 'lucide-react';
 import { Header } from '@/components/layout/Header/Header';
 import { useCartStore } from '@/lib/store/cart';
+import { useAuth } from '@/lib/auth/AuthContext';
 import { formatPaise } from '@/lib/utils/currency';
 import { api } from '@/lib/api/client';
 import styles from './page.module.css';
@@ -38,6 +39,7 @@ function loadRazorpayScript(): Promise<boolean> {
 }
 
 export default function CheckoutPage() {
+  const { token } = useAuth();
   const items = useCartStore((state) => state.items);
   const subtotalPaise = useCartStore((state) => state.subtotalPaise());
   const deliveryPaise = useCartStore((state) => state.deliveryPaise());
@@ -91,23 +93,26 @@ export default function CheckoutPage() {
 
     if (paymentMethod === 'razorpay') {
       try {
-        const paymentOrder = await api.createPaymentOrder({
-          buyerName: fullName.trim(),
-          buyerEmail: email.trim(),
-          buyerPhone: cleanPhone,
-          shippingAddress: {
-            line1: addressLine.trim(),
-            city: city.trim(),
-            state: state.trim(),
-            pincode: cleanPincode,
-            country: 'India',
+        const paymentOrder = await api.createPaymentOrder(
+          {
+            buyerName: fullName.trim(),
+            buyerEmail: email.trim(),
+            buyerPhone: cleanPhone,
+            shippingAddress: {
+              line1: addressLine.trim(),
+              city: city.trim(),
+              state: state.trim(),
+              pincode: cleanPincode,
+              country: 'India',
+            },
+            lineItems: items.map((item) => ({
+              productId: item.product.id,
+              quantity: item.quantity,
+            })),
+            paymentMethod: 'razorpay',
           },
-          lineItems: items.map((item) => ({
-            productId: item.product.id,
-            quantity: item.quantity,
-          })),
-          paymentMethod: 'razorpay',
-        });
+          token ?? undefined,
+        );
 
         const scriptLoaded = await loadRazorpayScript();
 
@@ -139,12 +144,15 @@ export default function CheckoutPage() {
               razorpay_signature: string;
             }) => {
               try {
-                await api.verifyPayment({
-                  orderId: paymentOrder.orderId,
-                  razorpayOrderId: response.razorpay_order_id,
-                  razorpayPaymentId: response.razorpay_payment_id,
-                  razorpaySignature: response.razorpay_signature,
-                });
+                await api.verifyPayment(
+                  {
+                    orderId: paymentOrder.orderId,
+                    razorpayOrderId: response.razorpay_order_id,
+                    razorpayPaymentId: response.razorpay_payment_id,
+                    razorpaySignature: response.razorpay_signature,
+                  },
+                  token ?? undefined,
+                );
 
                 setConfirmedOrder({
                   orderId: paymentOrder.orderId,
@@ -166,22 +174,20 @@ export default function CheckoutPage() {
             },
           });
 
+          rzp.on('payment.failed', () => {
+            setIsSubmitting(false);
+            setErrorMessage('Payment failed or was declined. Your cart items are preserved; please try again.');
+          });
+
           rzp.open();
           return;
-        } else {
-          // Resilient test / sandbox fallback
-          setConfirmedOrder({
-            orderId: paymentOrder.orderId,
-            paymentId: 'pay_test_offline_sandbox',
-            paymentMethod: 'Razorpay (Test Simulation)',
-            totalPaid: paymentOrder.amountInPaise,
-            itemCount: items.reduce((sum, item) => sum + item.quantity, 0),
-            shippingAddress: `${addressLine}, ${city}, ${state} - ${cleanPincode}`,
-          });
-          clearCart();
-          setIsSubmitting(false);
-          return;
         }
+
+        setErrorMessage(
+          'Unable to load Razorpay payment checkout. Please check your internet connection and try again.',
+        );
+        setIsSubmitting(false);
+        return;
       } catch (err) {
         setErrorMessage(
           (err as Error).message || 'Failed to initiate payment. Please try again.',
@@ -193,31 +199,34 @@ export default function CheckoutPage() {
 
     if (paymentMethod === 'cod') {
       try {
-        const order = await api.createOrder({
-          buyerName: fullName.trim(),
-          buyerEmail: email.trim(),
-          buyerPhone: cleanPhone,
-          shippingAddress: {
-            line1: addressLine.trim(),
-            city: city.trim(),
-            state: state.trim(),
-            pincode: cleanPincode,
-            country: 'India',
+        const order = await api.createOrder(
+          {
+            buyerName: fullName.trim(),
+            buyerEmail: email.trim(),
+            buyerPhone: cleanPhone,
+            shippingAddress: {
+              line1: addressLine.trim(),
+              city: city.trim(),
+              state: state.trim(),
+              pincode: cleanPincode,
+              country: 'India',
+            },
+            lineItems: items.map((item) => ({
+              productId: item.product.id,
+              quantity: item.quantity,
+              snapshotPriceInPaise: item.product.priceInPaise,
+              snapshotTitle: item.product.title,
+              snapshotImageUrl: item.product.images[0]?.url ?? null,
+            })),
+            paymentMethod: 'cod',
           },
-          lineItems: items.map((item) => ({
-            productId: item.product.id,
-            quantity: item.quantity,
-            snapshotPriceInPaise: item.product.priceInPaise,
-            snapshotTitle: item.product.title,
-            snapshotImageUrl: item.product.images[0]?.url ?? null,
-          })),
-          paymentMethod: 'cod',
-        });
+          token ?? undefined,
+        );
 
         setConfirmedOrder({
-          orderId: order?.id || `CS-UP-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`,
+          orderId: order.id,
           paymentMethod: 'Cash on Delivery',
-          totalPaid: grandTotalPaise,
+          totalPaid: order.totalInPaise,
           itemCount: items.reduce((sum, item) => sum + item.quantity, 0),
           shippingAddress: `${addressLine}, ${city}, ${state} - ${cleanPincode}`,
         });

@@ -1,9 +1,46 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../../app';
+import { db } from '../../database';
+import { ordersMap } from './orders.router';
 
-describe('Orders API routes with PostgreSQL Persistence', () => {
+describe('Orders API routes with PostgreSQL Persistence & Security', () => {
   const app = createApp();
+  const originalNodeEnv = process.env['NODE_ENV'];
+
+  beforeEach(() => {
+    process.env['NODE_ENV'] = 'test';
+    vi.restoreAllMocks();
+    ordersMap.clear();
+
+    vi.spyOn(db, 'select').mockImplementation((() => ({
+      from: vi.fn().mockImplementation(() => ({
+        where: vi.fn().mockImplementation(() => ({
+          orderBy: vi.fn().mockResolvedValue([]),
+          then: (resolve: (v: unknown[]) => void) => Promise.resolve([]).then(resolve),
+        })),
+        orderBy: vi.fn().mockResolvedValue([]),
+      })),
+    })) as unknown as typeof db.select);
+
+    vi.spyOn(db, 'transaction').mockImplementation(async (callback) => {
+      const mockTx = {
+        insert: vi.fn().mockImplementation(() => ({
+          values: vi.fn().mockImplementation(() =>
+            Object.assign(Promise.resolve(undefined), {
+              onConflictDoNothing: vi.fn().mockResolvedValue(undefined),
+            }),
+          ),
+        })),
+      };
+      return await callback(mockTx as unknown as Parameters<typeof callback>[0]);
+    });
+  });
+
+  afterEach(() => {
+    process.env['NODE_ENV'] = originalNodeEnv;
+    vi.restoreAllMocks();
+  });
 
   it('rejects order with invalid PIN code or missing fields', async () => {
     const res = await request(app).post('/api/orders').send({
@@ -70,7 +107,7 @@ describe('Orders API routes with PostgreSQL Persistence', () => {
             snapshotTitle: 'Hand-embroidered Mulmul Chikankari Kurta',
           },
         ],
-        paymentMethod: 'upi',
+        paymentMethod: 'cod',
       });
 
     expect(res.status).toBe(201);
@@ -80,11 +117,132 @@ describe('Orders API routes with PostgreSQL Persistence', () => {
     expect(res.body.data.totalInPaise).toBe(570000);
     expect(res.body.data.lineItems).toHaveLength(1);
 
-    // Verify GET /api/orders/:id
-    const getRes = await request(app).get(`/api/orders/${res.body.data.id}`);
-    expect(getRes.status).toBe(200);
-    expect(getRes.body.data.id).toBe(res.body.data.id);
-    expect(getRes.body.data.shippingAddress.pincode).toBe('211001');
+    // Unauthenticated GET /api/orders/:id must return 401
+    const unauthGetRes = await request(app).get(`/api/orders/${res.body.data.id}`);
+    expect(unauthGetRes.status).toBe(401);
+  });
+
+  it('ignores forged client snapshotPriceInPaise and calculates authoritative server price', async () => {
+    const res = await request(app)
+      .post('/api/orders')
+      .set('Authorization', 'Bearer demo-buyer')
+      .send({
+        buyerName: 'Ananya Sharma',
+        buyerEmail: 'ananya@example.in',
+        buyerPhone: '9876543210',
+        shippingAddress: {
+          line1: '14, Civil Lines',
+          city: 'Prayagraj',
+          state: 'Uttar Pradesh',
+          pincode: '211001',
+          country: 'India',
+        },
+        lineItems: [
+          {
+            productId: 'prod-chikankari-kurta-01', // Authoritative price: 285,000 paise
+            quantity: 1,
+            snapshotPriceInPaise: 1, // Forged 1 paisa price attempt
+            snapshotTitle: 'Forged Item',
+          },
+        ],
+        paymentMethod: 'cod',
+      });
+
+    expect(res.status).toBe(201);
+    expect(res.body.data.totalInPaise).toBe(285000);
+    expect(res.body.data.lineItems[0].snapshotPriceInPaise).toBe(285000);
+    expect(res.body.data.buyerId).toBe('user-buyer-01');
+  });
+
+  it('rejects unknown productId on POST /api/orders with 404', async () => {
+    const res = await request(app)
+      .post('/api/orders')
+      .send({
+        buyerName: 'Ananya Sharma',
+        buyerEmail: 'ananya@example.in',
+        buyerPhone: '9876543210',
+        shippingAddress: {
+          line1: '14, Civil Lines',
+          city: 'Prayagraj',
+          pincode: '211001',
+        },
+        lineItems: [{ productId: 'non-existent-product', quantity: 1 }],
+      });
+
+    expect(res.status).toBe(404);
+    expect(res.body.ok).toBe(false);
+    expect(res.body.error.code).toBe('PRODUCT_NOT_FOUND');
+  });
+
+  it('rejects duplicate product lines whose combined quantity exceeds available stock', async () => {
+    // prod-banarasi-saree-01 has stockCount: 3; two lines of 2 each total 4 > 3
+    const res = await request(app)
+      .post('/api/orders')
+      .send({
+        buyerName: 'Ananya Sharma',
+        buyerEmail: 'ananya@example.in',
+        buyerPhone: '9876543210',
+        shippingAddress: {
+          line1: '14, Civil Lines',
+          city: 'Prayagraj',
+          pincode: '211001',
+        },
+        lineItems: [
+          { productId: 'prod-banarasi-saree-01', quantity: 2 },
+          { productId: 'prod-banarasi-saree-01', quantity: 2 },
+        ],
+        paymentMethod: 'cod',
+      });
+
+    expect(res.status).toBe(400);
+    expect(res.body.ok).toBe(false);
+    expect(res.body.error.code).toBe('INSUFFICIENT_STOCK');
+  });
+
+  it('rejects direct unpaid UPI and Card order creation on POST /api/orders with 400 PAYMENT_REQUIRED', async () => {
+    for (const method of ['upi', 'card'] as const) {
+      const res = await request(app)
+        .post('/api/orders')
+        .send({
+          buyerName: 'Ananya Sharma',
+          buyerEmail: 'ananya@example.in',
+          buyerPhone: '9876543210',
+          shippingAddress: {
+            line1: '14, Civil Lines',
+            city: 'Prayagraj',
+            pincode: '211001',
+          },
+          lineItems: [{ productId: 'prod-chikankari-kurta-01', quantity: 1 }],
+          paymentMethod: method,
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.ok).toBe(false);
+      expect(res.body.error.code).toBe('PAYMENT_REQUIRED');
+    }
+  });
+
+  it('returns HTTP 500 when database persistence fails in production rather than faking 201', async () => {
+    process.env['NODE_ENV'] = 'production';
+    vi.spyOn(db, 'transaction').mockRejectedValueOnce(new Error('DB connection lost'));
+
+    const res = await request(app)
+      .post('/api/orders')
+      .send({
+        buyerName: 'Ananya Sharma',
+        buyerEmail: 'ananya@example.in',
+        buyerPhone: '9876543210',
+        shippingAddress: {
+          line1: '14, Civil Lines',
+          city: 'Prayagraj',
+          pincode: '211001',
+        },
+        lineItems: [{ productId: 'prod-chikankari-kurta-01', quantity: 1 }],
+      });
+
+    expect(res.status).toBe(500);
+    expect(res.body.ok).toBe(false);
+    expect(res.body.error.code).toBe('DATABASE_ERROR');
   });
 
   it('correctly calculates delivery fee for orders below 200,000 paise threshold', async () => {
@@ -101,29 +259,81 @@ describe('Orders API routes with PostgreSQL Persistence', () => {
         },
         lineItems: [
           {
-            productId: 'prod-terracotta-01',
+            productId: 'prod-gorakhpur-terracotta-elephant-01',
             quantity: 1,
-            snapshotPriceInPaise: 45000, // ₹450 (below ₹2,000 threshold)
-            snapshotTitle: 'Gorakhpur Terracotta Bell',
           },
         ],
       });
 
     expect(res.status).toBe(201);
-    // 45,000 + 12,000 delivery fee = 57,000 paise
-    expect(res.body.data.totalInPaise).toBe(57000);
+    // 165,000 + 12,000 delivery fee = 177,000 paise
+    expect(res.body.data.totalInPaise).toBe(177000);
   });
 
-  it('returns list of orders via GET /api/orders', async () => {
+  it('rejects unauthenticated GET /api/orders with 401', async () => {
     const res = await request(app).get('/api/orders');
-    expect(res.status).toBe(200);
-    expect(res.body.ok).toBe(true);
-    expect(Array.isArray(res.body.data)).toBe(true);
-    expect(res.body.data.length).toBeGreaterThan(0);
+    expect(res.status).toBe(401);
+    expect(res.body.ok).toBe(false);
+    expect(res.body.error.code).toBe('UNAUTHORIZED');
   });
 
-  it('returns 404 for non-existent order ID', async () => {
-    const res = await request(app).get('/api/orders/CS-UP-NONEXISTENT-999');
+  it('allows authenticated buyer to list and view only their own orders, blocking cross-user access with 403', async () => {
+    const createRes = await request(app)
+      .post('/api/orders')
+      .set('Authorization', 'Bearer demo-buyer')
+      .send({
+        buyerName: 'Ananya Sharma',
+        buyerEmail: 'ananya@example.in',
+        buyerPhone: '9876543210',
+        shippingAddress: {
+          line1: '14, Civil Lines',
+          city: 'Prayagraj',
+          pincode: '211001',
+        },
+        lineItems: [{ productId: 'prod-chikankari-kurta-01', quantity: 1 }],
+      });
+
+    const orderId = createRes.body.data.id as string;
+
+    // Owner can list and view
+    const listRes = await request(app)
+      .get('/api/orders')
+      .set('Authorization', 'Bearer demo-buyer');
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.data).toHaveLength(1);
+    expect(listRes.body.data[0].id).toBe(orderId);
+
+    const getRes = await request(app)
+      .get(`/api/orders/${orderId}`)
+      .set('Authorization', 'Bearer demo-buyer');
+    expect(getRes.status).toBe(200);
+    expect(getRes.body.data.id).toBe(orderId);
+
+    // Different user cannot view another buyer's order
+    const crossUserListRes = await request(app)
+      .get('/api/orders')
+      .set('Authorization', 'Bearer demo-artisan');
+    expect(crossUserListRes.status).toBe(200);
+    expect(crossUserListRes.body.data).toHaveLength(0);
+
+    const crossUserGetRes = await request(app)
+      .get(`/api/orders/${orderId}`)
+      .set('Authorization', 'Bearer demo-artisan');
+    expect(crossUserGetRes.status).toBe(403);
+    expect(crossUserGetRes.body.error.code).toBe('FORBIDDEN');
+
+    // Admin can view per role hierarchy
+    const adminGetRes = await request(app)
+      .get(`/api/orders/${orderId}`)
+      .set('Authorization', 'Bearer demo-store-admin');
+    expect(adminGetRes.status).toBe(200);
+    expect(adminGetRes.body.data.id).toBe(orderId);
+  });
+
+  it('returns 404 for non-existent order ID when authenticated', async () => {
+    const res = await request(app)
+      .get('/api/orders/CS-UP-NONEXISTENT-999')
+      .set('Authorization', 'Bearer demo-buyer');
     expect(res.status).toBe(404);
     expect(res.body.ok).toBe(false);
     expect(res.body.error.code).toBe('ORDER_NOT_FOUND');

@@ -297,6 +297,104 @@ describe('Payments API Routes (/api/payments)', () => {
       expect(secondRes.body.ok).toBe(true);
       expect(secondRes.body.data.paymentStatus).toBe('paid');
     });
+
+    it('rejects mismatched razorpayOrderId with 400 ORDER_MISMATCH even when signature is valid for another order', async () => {
+      const targetOrderRes = await request(app)
+        .post('/api/payments/create-order')
+        .send({
+          buyerName: 'Expensive Buyer',
+          buyerEmail: 'expensive@example.com',
+          buyerPhone: '9876543210',
+          shippingAddress: {
+            line1: 'Civil Lines',
+            city: 'Varanasi',
+            state: 'Uttar Pradesh',
+            pincode: '221001',
+          },
+          lineItems: [{ productId: 'prod-banarasi-saree-01', quantity: 1 }],
+        });
+
+      const cheapOrderRes = await request(app)
+        .post('/api/payments/create-order')
+        .send({
+          buyerName: 'Cheap Buyer',
+          buyerEmail: 'cheap@example.com',
+          buyerPhone: '9876543210',
+          shippingAddress: {
+            line1: 'Civil Lines',
+            city: 'Varanasi',
+            state: 'Uttar Pradesh',
+            pincode: '221001',
+          },
+          lineItems: [{ productId: 'prod-gorakhpur-terracotta-elephant-01', quantity: 1 }],
+        });
+
+      const targetOrderId = targetOrderRes.body.data.orderId as string;
+      const cheapRazorpayOrderId = cheapOrderRes.body.data.razorpayOrderId as string;
+      const razorpayPaymentId = 'pay_cheap_valid_123';
+      const secret = env.RAZORPAY_KEY_SECRET || 'test_secret_12345';
+      const cheapValidSignature = crypto
+        .createHmac('sha256', secret)
+        .update(`${cheapRazorpayOrderId}|${razorpayPaymentId}`)
+        .digest('hex');
+
+      const verifyRes = await request(app).post('/api/payments/verify').send({
+        orderId: targetOrderId,
+        razorpayOrderId: cheapRazorpayOrderId,
+        razorpayPaymentId,
+        razorpaySignature: cheapValidSignature,
+      });
+
+      expect(verifyRes.status).toBe(400);
+      expect(verifyRes.body.ok).toBe(false);
+      expect(verifyRes.body.error.code).toBe('ORDER_MISMATCH');
+
+      const targetOrder = ordersMap.get(targetOrderId);
+      expect(targetOrder?.status).toBe('pending');
+      expect(targetOrder?.paymentStatus).toBe('pending');
+    });
+
+    it('rejects verification with 400 ORDER_MISMATCH when stored razorpayOrderId is missing', async () => {
+      const orderId = 'CS-UP-2026-999111';
+      ordersMap.set(orderId, {
+        id: orderId,
+        buyerId: 'guest-buyer',
+        lineItems: [],
+        status: 'pending',
+        paymentMethod: 'cod',
+        paymentStatus: 'pending',
+        shippingAddress: {
+          line1: 'Civil Lines',
+          city: 'Varanasi',
+          state: 'Uttar Pradesh',
+          pincode: '221001',
+          country: 'India',
+        },
+        totalInPaise: 285000,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+
+      const razorpayOrderId = 'order_forged_999';
+      const razorpayPaymentId = 'pay_forged_999';
+      const secret = env.RAZORPAY_KEY_SECRET || 'test_secret_12345';
+      const signature = crypto
+        .createHmac('sha256', secret)
+        .update(`${razorpayOrderId}|${razorpayPaymentId}`)
+        .digest('hex');
+
+      const verifyRes = await request(app).post('/api/payments/verify').send({
+        orderId,
+        razorpayOrderId,
+        razorpayPaymentId,
+        razorpaySignature: signature,
+      });
+
+      expect(verifyRes.status).toBe(400);
+      expect(verifyRes.body.ok).toBe(false);
+      expect(verifyRes.body.error.code).toBe('ORDER_MISMATCH');
+      expect(ordersMap.get(orderId)?.paymentStatus).toBe('pending');
+    });
   });
 
   describe('POST /api/payments/webhook', () => {
@@ -360,6 +458,121 @@ describe('Payments API Routes (/api/payments)', () => {
       expect(webhookRes.status).toBe(400);
       expect(webhookRes.body.ok).toBe(false);
       expect(webhookRes.body.error.code).toBe('INVALID_WEBHOOK_SIGNATURE');
+    });
+  });
+
+  describe('Production Fail-Closed Secret Enforcement', () => {
+    const originalNodeEnv = process.env['NODE_ENV'];
+    const originalKeySecret = env.RAZORPAY_KEY_SECRET;
+    const originalWebhookSecret = env.RAZORPAY_WEBHOOK_SECRET;
+
+    afterEach(() => {
+      process.env['NODE_ENV'] = originalNodeEnv;
+      (env as { RAZORPAY_KEY_SECRET: string }).RAZORPAY_KEY_SECRET = originalKeySecret;
+      (env as { RAZORPAY_WEBHOOK_SECRET: string }).RAZORPAY_WEBHOOK_SECRET = originalWebhookSecret;
+    });
+
+    it('fails closed with 503 when RAZORPAY_KEY_SECRET is missing outside test environment', async () => {
+      const createRes = await request(app)
+        .post('/api/payments/create-order')
+        .send({
+          buyerName: 'Pooja Verma',
+          buyerEmail: 'pooja@example.com',
+          buyerPhone: '9876543210',
+          shippingAddress: {
+            line1: 'Civil Lines',
+            city: 'Varanasi',
+            state: 'Uttar Pradesh',
+            pincode: '221001',
+          },
+          lineItems: [{ productId: 'prod-chikankari-kurta-01', quantity: 1 }],
+        });
+
+      const { orderId, razorpayOrderId } = createRes.body.data;
+      process.env['NODE_ENV'] = 'production';
+      (env as { RAZORPAY_KEY_SECRET: string }).RAZORPAY_KEY_SECRET = '';
+
+      const verifyRes = await request(app).post('/api/payments/verify').send({
+        orderId,
+        razorpayOrderId,
+        razorpayPaymentId: 'pay_test_123',
+        razorpaySignature: 'any_sig',
+      });
+
+      expect(verifyRes.status).toBe(503);
+      expect(verifyRes.body.ok).toBe(false);
+      expect(verifyRes.body.error.code).toBe('PAYMENT_CONFIG_ERROR');
+    });
+
+    it('fails closed with 503 when RAZORPAY_WEBHOOK_SECRET is missing outside test environment', async () => {
+      process.env['NODE_ENV'] = 'production';
+      (env as { RAZORPAY_WEBHOOK_SECRET: string }).RAZORPAY_WEBHOOK_SECRET = '';
+
+      const webhookRes = await request(app)
+        .post('/api/payments/webhook')
+        .set('x-razorpay-signature', 'any_sig')
+        .send({ event: 'payment.captured' });
+
+      expect(webhookRes.status).toBe(503);
+      expect(webhookRes.body.ok).toBe(false);
+      expect(webhookRes.body.error.code).toBe('WEBHOOK_CONFIG_ERROR');
+    });
+
+    it('returns HTTP 500 when webhook database update fails outside test environment', async () => {
+      const createRes = await request(app)
+        .post('/api/payments/create-order')
+        .send({
+          buyerName: 'Webhook DB Fail Buyer',
+          buyerEmail: 'webhook-dbfail@example.com',
+          buyerPhone: '9876543210',
+          shippingAddress: {
+            line1: 'Mall Road',
+            city: 'Kanpur',
+            state: 'Uttar Pradesh',
+            pincode: '208001',
+          },
+          lineItems: [{ productId: 'prod-chikankari-kurta-01', quantity: 1 }],
+        });
+
+      const { orderId, razorpayOrderId } = createRes.body.data;
+      const webhookPayload = {
+        event: 'payment.captured',
+        payload: {
+          payment: {
+            entity: {
+              id: 'pay_hook_dbfail',
+              order_id: razorpayOrderId,
+              status: 'captured',
+            },
+          },
+        },
+      };
+
+      const webhookBody = JSON.stringify(webhookPayload);
+      const webhookSecret = env.RAZORPAY_WEBHOOK_SECRET || 'test_webhook_secret_12345';
+      (env as { RAZORPAY_WEBHOOK_SECRET: string }).RAZORPAY_WEBHOOK_SECRET = webhookSecret;
+      const validSignature = crypto
+        .createHmac('sha256', webhookSecret)
+        .update(Buffer.from(webhookBody, 'utf8'))
+        .digest('hex');
+
+      process.env['NODE_ENV'] = 'production';
+      vi.spyOn(db, 'update').mockImplementationOnce((() => ({
+        set: vi.fn().mockImplementation(() => ({
+          where: vi.fn().mockRejectedValue(new Error('DB write failed')),
+        })),
+      })) as unknown as typeof db.update);
+
+      const webhookRes = await request(app)
+        .post('/api/payments/webhook')
+        .set('x-razorpay-signature', validSignature)
+        .set('Content-Type', 'application/json')
+        .send(webhookBody);
+
+      expect(webhookRes.status).toBe(500);
+      expect(webhookRes.body.ok).toBe(false);
+      expect(webhookRes.body.error.code).toBe('DATABASE_ERROR');
+      expect(ordersMap.get(orderId)?.paymentStatus).toBe('pending');
     });
   });
 });
