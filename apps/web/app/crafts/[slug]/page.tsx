@@ -1,42 +1,140 @@
-import { notFound } from 'next/navigation';
+'use client';
+
+import { useEffect, useState, useCallback } from 'react';
+import { useParams } from 'next/navigation';
 import Link from 'next/link';
-import type { Metadata } from 'next';
 import { ShieldCheck, ArrowRight, Layers, Sparkles, MapPin } from 'lucide-react';
 import { Header } from '@/components/layout/Header/Header';
 import { Badge } from '@/components/ui/Badge/Badge';
-import { CRAFTS, getCraftBySlug, getDistrictsForCraft } from '@/lib/data/catalogue';
+import { api, type CraftDistrictLink } from '@/lib/api/client';
+import { formatPaise } from '@/lib/utils/currency';
+import type { CraftDefinition, Product } from '@craftsure/shared-types';
 import styles from './page.module.css';
 
-interface PageProps {
-  params: Promise<{ slug: string }>;
-}
+export default function CraftDetailPage() {
+  const params = useParams<{ slug: string }>();
+  const slug = typeof params?.slug === 'string' ? params.slug : '';
 
-export async function generateStaticParams() {
-  return CRAFTS.map((c) => ({
-    slug: c.slug,
-  }));
-}
+  const [craft, setCraft] = useState<CraftDefinition | null>(null);
+  const [associatedDistricts, setAssociatedDistricts] = useState<CraftDistrictLink[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
-  const { slug } = await params;
-  const craft = getCraftBySlug(slug);
-  if (!craft) return { title: 'Craft Not Found | CraftSure AI' };
+  const loadCraft = useCallback(async () => {
+    if (!slug) {
+      setIsLoading(false);
+      return;
+    }
+    setIsLoading(true);
+    setErrorMessage(null);
+    try {
+      const [craftRes, productsRes] = await Promise.all([
+        api.getCraft(slug),
+        api.getProducts({ craft: slug }).catch(() => [] as Product[]),
+      ]);
+      if (!craftRes) {
+        setCraft(null);
+        setAssociatedDistricts([]);
+      } else {
+        setCraft(craftRes.craft);
+        setAssociatedDistricts(craftRes.districts);
+      }
+      setProducts(productsRes);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Unable to load craft details from the server.',
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  }, [slug]);
 
-  return {
-    title: `${craft.name} — Authentic UP Craft Guide | CraftSure AI`,
-    description: craft.description,
-  };
-}
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      if (!slug) {
+        if (active) setIsLoading(false);
+        return;
+      }
+      try {
+        const [craftRes, productsRes] = await Promise.all([
+          api.getCraft(slug),
+          api.getProducts({ craft: slug }).catch(() => [] as Product[]),
+        ]);
+        if (!active) return;
+        if (!craftRes) {
+          setCraft(null);
+          setAssociatedDistricts([]);
+        } else {
+          setCraft(craftRes.craft);
+          setAssociatedDistricts(craftRes.districts);
+        }
+        setProducts(productsRes);
+        setErrorMessage(null);
+      } catch (err) {
+        if (!active) return;
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Unable to load craft details from the server.',
+        );
+      } finally {
+        if (active) setIsLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [slug]);
 
-export default async function CraftDetailPage({ params }: PageProps) {
-  const { slug } = await params;
-  const craft = getCraftBySlug(slug);
-
-  if (!craft) {
-    notFound();
+  if (isLoading) {
+    return (
+      <>
+        <Header />
+        <main className={styles.main} id="main-content">
+          <div className="container" style={{ padding: '4rem 0', textAlign: 'center' }}>
+            <p style={{ color: 'var(--color-text-secondary)' }}>Loading craft details...</p>
+          </div>
+        </main>
+      </>
+    );
   }
 
-  const associatedDistricts = getDistrictsForCraft(craft.slug);
+  if (errorMessage) {
+    return (
+      <>
+        <Header />
+        <main className={styles.main} id="main-content">
+          <div className="container" style={{ padding: '4rem 0', textAlign: 'center' }}>
+            <div role="alert" style={{ marginBottom: '1rem', color: '#b91c1c' }}>
+              {errorMessage}
+            </div>
+            <button type="button" className={styles.primaryButton} onClick={() => void loadCraft()}>
+              Retry
+            </button>
+          </div>
+        </main>
+      </>
+    );
+  }
+
+  if (!craft) {
+    return (
+      <>
+        <Header />
+        <main className={styles.main} id="main-content">
+          <div className="container" style={{ padding: '4rem 0', textAlign: 'center' }}>
+            <h1>Craft Not Found</h1>
+            <p style={{ color: 'var(--color-text-secondary)', margin: '1rem 0' }}>
+              This traditional craft guide could not be found in our catalogue.
+            </p>
+            <Link href="/crafts" className={styles.primaryButton}>
+              Explore All Crafts
+            </Link>
+          </div>
+        </main>
+      </>
+    );
+  }
 
   return (
     <>
@@ -72,7 +170,7 @@ export default async function CraftDetailPage({ params }: PageProps) {
 
           <section className={styles.section} aria-labelledby="history-heading">
             <h2 id="history-heading" className={styles.sectionTitle}>
-              Historical & Cultural Context
+              Historical &amp; Cultural Context
             </h2>
             <div className={styles.proseBox}>
               <p>{craft.historicalContext}</p>
@@ -113,46 +211,87 @@ export default async function CraftDetailPage({ params }: PageProps) {
 
           <section className={styles.section} aria-labelledby="districts-heading">
             <h2 id="districts-heading" className={styles.sectionTitle}>
-              Geographical Hubs & ODOP Associations
+              Geographical Hubs &amp; ODOP Associations
             </h2>
 
-            <div className={styles.districtsGrid}>
-              {associatedDistricts.map(({ district, link }) => (
-                <div key={district.slug} className={styles.districtCard}>
-                  <div className={styles.districtCardTop}>
-                    <h3 className={styles.districtCardTitle}>{district.name}</h3>
-                    <Badge variant="district">
-                      <MapPin size={10} style={{ marginRight: 3 }} aria-hidden="true" />
-                      {link.associationType === 'primary_traditional_hub'
-                        ? 'Primary Hub'
-                        : 'Secondary Cluster'}
-                    </Badge>
+            {associatedDistricts.length > 0 ? (
+              <div className={styles.districtsGrid}>
+                {associatedDistricts.map((link) => (
+                  <div key={link.districtSlug} className={styles.districtCard}>
+                    <div className={styles.districtCardTop}>
+                      <h3 className={styles.districtCardTitle}>{link.districtName}</h3>
+                      <Badge variant="district">
+                        <MapPin size={10} style={{ marginRight: 3 }} aria-hidden="true" />
+                        {link.associationType === 'primary_traditional_hub'
+                          ? 'Primary Hub'
+                          : 'Secondary Cluster'}
+                      </Badge>
+                    </div>
+                    {link.division && (
+                      <p style={{ fontSize: 'var(--font-size-sm)', color: 'var(--color-text-secondary)' }}>
+                        {link.division}
+                      </p>
+                    )}
+                    <p className={styles.provenanceText}>
+                      <strong>Official Gazette:</strong> {link.sourceCitation}
+                    </p>
+                    <div style={{ marginTop: 'var(--space-3)' }}>
+                      <Link
+                        href={`/districts/${link.districtSlug}`}
+                        style={{
+                          fontSize: 'var(--font-size-xs)',
+                          fontWeight: 600,
+                          color: 'var(--color-primary)',
+                        }}
+                      >
+                        Explore {link.districtName} district &rarr;
+                      </Link>
+                    </div>
                   </div>
-                  <p style={{ fontSize: 'var(--font-size-sm)', color: 'var(--color-text-secondary)' }}>
-                    {district.overview}
-                  </p>
-                  <p className={styles.provenanceText}>
-                    <strong>Official Gazette:</strong> {link.sourceCitation}
-                  </p>
-                  <div style={{ marginTop: 'var(--space-3)' }}>
-                    <Link
-                      href={`/districts/${district.slug}`}
-                      style={{
-                        fontSize: 'var(--font-size-xs)',
-                        fontWeight: 600,
-                        color: 'var(--color-primary)',
-                      }}
-                    >
-                      Explore {district.name} district &rarr;
-                    </Link>
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            ) : (
+              <p style={{ color: 'var(--color-text-secondary)' }}>
+                No district associations recorded yet for this craft.
+              </p>
+            )}
+          </section>
+
+          <section className={styles.section} aria-labelledby="products-heading">
+            <h2 id="products-heading" className={styles.sectionTitle}>
+              Available {craft.name} Products
+            </h2>
+
+            {products.length > 0 ? (
+              <div className={styles.districtsGrid}>
+                {products.map((product) => (
+                  <Link
+                    key={product.id}
+                    href={`/products/${product.id}`}
+                    className={styles.districtCard}
+                    style={{ textDecoration: 'none', color: 'inherit' }}
+                  >
+                    <div className={styles.districtCardTop}>
+                      <h3 className={styles.districtCardTitle}>{product.title}</h3>
+                      {product.isGiCraftItem && <Badge variant="gi">GI Tagged</Badge>}
+                    </div>
+                    <p style={{ fontSize: 'var(--font-size-sm)', color: 'var(--color-text-secondary)' }}>
+                      {product.description}
+                    </p>
+                    <p style={{ marginTop: 'var(--space-3)', fontWeight: 600, color: 'var(--color-primary)' }}>
+                      {formatPaise(product.priceInPaise)}
+                    </p>
+                  </Link>
+                ))}
+              </div>
+            ) : (
+              <p style={{ color: 'var(--color-text-secondary)' }}>
+                No active products are currently listed under {craft.name}.
+              </p>
+            )}
           </section>
         </div>
       </main>
     </>
   );
 }
-

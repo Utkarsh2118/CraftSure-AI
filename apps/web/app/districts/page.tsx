@@ -1,27 +1,68 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { Search, MapPin, ArrowRight, ExternalLink } from 'lucide-react';
 import { Header } from '@/components/layout/Header/Header';
 import { Badge } from '@/components/ui/Badge/Badge';
-import { DISTRICTS } from '@/lib/data/catalogue';
+import { api } from '@/lib/api/client';
+import type { District } from '@craftsure/shared-types';
 import styles from './page.module.css';
 
 export default function DistrictsPage() {
+  const [districts, setDistricts] = useState<District[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDivision, setSelectedDivision] = useState('all');
 
+  const loadDistricts = useCallback(async () => {
+    setIsLoading(true);
+    setErrorMessage(null);
+    try {
+      const data = await api.getDistricts();
+      setDistricts(data);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Unable to load UP craft districts from server.',
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const data = await api.getDistricts();
+        if (!active) return;
+        setDistricts(data);
+        setErrorMessage(null);
+      } catch (err) {
+        if (!active) return;
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Unable to load UP craft districts from server.',
+        );
+      } finally {
+        if (active) setIsLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const divisions = useMemo(() => {
     const set = new Set<string>();
-    for (const d of DISTRICTS) {
+    for (const d of districts) {
       set.add(d.division);
     }
     return ['all', ...Array.from(set).sort()];
-  }, []);
+  }, [districts]);
 
   const filteredDistricts = useMemo(() => {
-    return DISTRICTS.filter((d) => {
+    return districts.filter((d) => {
       const matchesDivision =
         selectedDivision === 'all' || d.division.toLowerCase() === selectedDivision.toLowerCase();
       const query = searchQuery.trim().toLowerCase();
@@ -33,7 +74,7 @@ export default function DistrictsPage() {
         d.odopFocalCrafts.some((craft) => craft.toLowerCase().includes(query));
       return matchesDivision && matchesSearch;
     });
-  }, [searchQuery, selectedDivision]);
+  }, [districts, searchQuery, selectedDivision]);
 
   return (
     <>
@@ -81,6 +122,22 @@ export default function DistrictsPage() {
           </div>
 
           <section aria-label="Districts Directory">
+            {errorMessage ? (
+              <div role="alert" style={{ padding: '2rem', textAlign: 'center' }}>
+                <p style={{ color: '#b91c1c', marginBottom: '1rem' }}>{errorMessage}</p>
+                <button type="button" onClick={() => void loadDistricts()}>
+                  Retry
+                </button>
+              </div>
+            ) : isLoading ? (
+              <div style={{ padding: '3rem 0', textAlign: 'center', color: 'var(--color-text-secondary)' }}>
+                Loading UP craft districts...
+              </div>
+            ) : filteredDistricts.length === 0 ? (
+              <div style={{ padding: '3rem 0', textAlign: 'center', color: 'var(--color-text-secondary)' }}>
+                No craft districts match your search.
+              </div>
+            ) : (
             <div className={styles.grid}>
               {filteredDistricts.map((district) => (
                 <article key={district.slug} className={styles.card}>
@@ -123,6 +180,7 @@ export default function DistrictsPage() {
                 </article>
               ))}
             </div>
+            )}
           </section>
         </div>
       </main>

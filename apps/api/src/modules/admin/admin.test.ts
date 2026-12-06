@@ -786,3 +786,258 @@ describe('Admin Verification & Audit API routes with Persistence', () => {
     expect(res.body.error.code).toBe('DATABASE_ERROR');
   });
 });
+
+describe('Admin Product Moderation API (B2)', () => {
+  const app = createApp();
+  const originalNodeEnv = process.env['NODE_ENV'];
+  const productUuid = '70000000-0000-4000-8000-000000000001';
+  const artisanProfileUuid = '71000000-0000-4000-8000-000000000001';
+
+  beforeEach(() => {
+    process.env['NODE_ENV'] = 'test';
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    process.env['NODE_ENV'] = originalNodeEnv;
+    vi.restoreAllMocks();
+  });
+
+  it('denies non-admin users on GET /api/admin/products and PATCH /api/admin/products/:id/moderate', async () => {
+    const listRes = await request(app)
+      .get('/api/admin/products')
+      .set('Authorization', 'Bearer demo-artisan');
+    expect(listRes.status).toBe(403);
+
+    const modRes = await request(app)
+      .patch(`/api/admin/products/${productUuid}/moderate`)
+      .set('Authorization', 'Bearer demo-buyer')
+      .send({ decision: 'approve' });
+    expect(modRes.status).toBe(403);
+  });
+
+  it('requires a rejection reason when rejecting a product', async () => {
+    const res = await request(app)
+      .patch(`/api/admin/products/${productUuid}/moderate`)
+      .set('Authorization', 'Bearer demo-store-admin')
+      .send({ decision: 'reject', reason: '' });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('approves a pending product atomically and writes an audit log', async () => {
+    let auditInserted = false;
+    let updatedStatus: string | undefined;
+
+    vi.spyOn(db, 'select').mockImplementation((() => ({
+      from: vi.fn().mockReturnValue({
+        where: vi.fn().mockReturnValue({
+          orderBy: vi.fn().mockResolvedValue([]),
+        }),
+        leftJoin: vi.fn().mockReturnValue({
+          leftJoin: vi.fn().mockReturnValue({
+            where: vi.fn().mockResolvedValue([
+              {
+                product: {
+                  id: productUuid,
+                  artisanId: artisanProfileUuid,
+                  craftDefinitionId: null,
+                  districtId: null,
+                  title: 'Pending Craft Product',
+                  description: 'Awaiting moderation',
+                  category: 'textiles_handloom',
+                  craftType: 'chikankari',
+                  techniques: [],
+                  materials: [],
+                  fabric: null,
+                  originCluster: null,
+                  originDistrict: 'Lucknow',
+                  isGiCraftItem: false,
+                  giBatchReference: null,
+                  sourceOrganization: 'Workshop',
+                  licenseType: 'artisan_commercial',
+                  attributionText: 'Crafted by Workshop',
+                  priceInPaise: 250000,
+                  stockCount: 4,
+                  status: 'draft',
+                  tags: [],
+                  createdAt: new Date(),
+                  updatedAt: new Date(),
+                },
+                artisanShopName: 'Workshop',
+                artisanUserId: '88888888-0000-4000-8000-000000000099',
+                districtName: 'Lucknow',
+              },
+            ]),
+          }),
+        }),
+      }),
+    })) as unknown as typeof db.select);
+
+    vi.spyOn(db, 'transaction').mockImplementation(async (callback) => {
+      const mockTx = {
+        update: vi.fn().mockReturnValue({
+          set: vi.fn().mockImplementation((vals: Record<string, unknown>) => {
+            updatedStatus = vals['status'] as string;
+            return {
+              where: vi.fn().mockReturnValue({
+                returning: vi.fn().mockResolvedValue([
+                  {
+                    id: productUuid,
+                    artisanId: artisanProfileUuid,
+                    craftDefinitionId: null,
+                    districtId: null,
+                    title: 'Pending Craft Product',
+                    description: 'Awaiting moderation',
+                    category: 'textiles_handloom',
+                    craftType: 'chikankari',
+                    techniques: [],
+                    materials: [],
+                    fabric: null,
+                    originCluster: null,
+                    originDistrict: 'Lucknow',
+                    isGiCraftItem: false,
+                    giBatchReference: null,
+                    sourceOrganization: 'Workshop',
+                    licenseType: 'artisan_commercial',
+                    attributionText: 'Crafted by Workshop',
+                    priceInPaise: 250000,
+                    stockCount: 4,
+                    status: 'active',
+                    tags: [],
+                    createdAt: new Date(),
+                    updatedAt: new Date(),
+                  },
+                ]),
+              }),
+            };
+          }),
+        }),
+        insert: vi.fn().mockImplementation(() => {
+          auditInserted = true;
+          return { values: vi.fn().mockResolvedValue(undefined) };
+        }),
+      };
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return await callback(mockTx as any);
+    });
+
+    const res = await request(app)
+      .patch(`/api/admin/products/${productUuid}/moderate`)
+      .set('Authorization', 'Bearer demo-store-admin')
+      .send({ decision: 'approve', reason: 'Verified craft details.' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.ok).toBe(true);
+    expect(updatedStatus).toBe('active');
+    expect(auditInserted).toBe(true);
+    expect(res.body.data.audit.action).toBe('APPROVE_PRODUCT');
+  });
+
+  it('rejects a pending product to archived with recorded reason', async () => {
+    let recordedNewState: string | undefined;
+
+    vi.spyOn(db, 'select').mockImplementation((() => ({
+      from: vi.fn().mockReturnValue({
+        where: vi.fn().mockReturnValue({
+          orderBy: vi.fn().mockResolvedValue([]),
+        }),
+        leftJoin: vi.fn().mockReturnValue({
+          leftJoin: vi.fn().mockReturnValue({
+            where: vi.fn().mockResolvedValue([
+              {
+                product: {
+                  id: productUuid,
+                  artisanId: artisanProfileUuid,
+                  craftDefinitionId: null,
+                  districtId: null,
+                  title: 'Pending Craft Product',
+                  description: 'Awaiting moderation',
+                  category: 'textiles_handloom',
+                  craftType: 'chikankari',
+                  techniques: [],
+                  materials: [],
+                  fabric: null,
+                  originCluster: null,
+                  originDistrict: 'Lucknow',
+                  isGiCraftItem: false,
+                  giBatchReference: null,
+                  sourceOrganization: 'Workshop',
+                  licenseType: 'artisan_commercial',
+                  attributionText: 'Crafted by Workshop',
+                  priceInPaise: 250000,
+                  stockCount: 4,
+                  status: 'draft',
+                  tags: [],
+                  createdAt: new Date(),
+                  updatedAt: new Date(),
+                },
+                artisanShopName: 'Workshop',
+                artisanUserId: '88888888-0000-4000-8000-000000000099',
+                districtName: 'Lucknow',
+              },
+            ]),
+          }),
+        }),
+      }),
+    })) as unknown as typeof db.select);
+
+    vi.spyOn(db, 'transaction').mockImplementation(async (callback) => {
+      const mockTx = {
+        update: vi.fn().mockReturnValue({
+          set: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              returning: vi.fn().mockResolvedValue([
+                {
+                  id: productUuid,
+                  artisanId: artisanProfileUuid,
+                  craftDefinitionId: null,
+                  districtId: null,
+                  title: 'Pending Craft Product',
+                  description: 'Awaiting moderation',
+                  category: 'textiles_handloom',
+                  craftType: 'chikankari',
+                  techniques: [],
+                  materials: [],
+                  fabric: null,
+                  originCluster: null,
+                  originDistrict: 'Lucknow',
+                  isGiCraftItem: false,
+                  giBatchReference: null,
+                  sourceOrganization: 'Workshop',
+                  licenseType: 'artisan_commercial',
+                  attributionText: 'Crafted by Workshop',
+                  priceInPaise: 250000,
+                  stockCount: 4,
+                  status: 'archived',
+                  tags: [],
+                  createdAt: new Date(),
+                  updatedAt: new Date(),
+                },
+              ]),
+            }),
+          }),
+        }),
+        insert: vi.fn().mockReturnValue({
+          values: vi.fn().mockImplementation((vals: Record<string, unknown>) => {
+            recordedNewState = vals['newState'] as string;
+            return Promise.resolve(undefined);
+          }),
+        }),
+      };
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return await callback(mockTx as any);
+    });
+
+    const res = await request(app)
+      .patch(`/api/admin/products/${productUuid}/moderate`)
+      .set('Authorization', 'Bearer demo-store-admin')
+      .send({ decision: 'reject', reason: 'Missing fabric composition details.' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.product.status).toBe('archived');
+    expect(res.body.data.audit.action).toBe('REJECT_PRODUCT');
+    expect(recordedNewState).toContain('Missing fabric composition details.');
+  });
+});

@@ -3,7 +3,9 @@ import type {
   PaginatedResponse,
   District,
   CraftDefinition,
+  CraftCategory,
   Product,
+  ProductImage,
   ProductFilterParams,
   VisualSearchResponse,
   Order,
@@ -19,17 +21,7 @@ import type {
   VerifyPaymentRequest,
   VerifyPaymentResponse,
 } from '@craftsure/shared-types';
-import {
-  DISTRICTS,
-  CRAFTS,
-  PRODUCTS,
-  getDistrictBySlug,
-  getCraftsForDistrict,
-  getCraftBySlug,
-  getDistrictsForCraft,
-  getProductById,
-  filterProducts,
-} from '../data/catalogue';
+import { PRODUCTS } from '../data/catalogue';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL?.trim() || 'http://localhost:4000/api';
 
@@ -287,27 +279,84 @@ export interface AdminAuditLogEntry {
   timestamp: string;
 }
 
+async function fetchOptionalResource<T>(
+  url: string,
+  options?: RequestInit & { token?: string | undefined },
+): Promise<T | null> {
+  try {
+    return await fetchAuthenticated<T>(url, options);
+  } catch (err) {
+    if (err instanceof ApiClientError && err.status === 404) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+export interface CraftDistrictLink {
+  districtSlug: string;
+  districtName: string;
+  division: string;
+  associationType: string;
+  officialSourceStatus: string;
+  sourceTitle: string;
+  sourceUrl: string | null;
+  sourceCitation: string;
+  isOdopRecognized: boolean;
+}
+
+export interface DistrictCraftLink {
+  craftSlug: string;
+  craftName: string;
+  category: string;
+  associationType: string;
+  officialSourceStatus: string;
+  sourceTitle: string;
+  sourceUrl: string | null;
+  sourceCitation: string;
+  isOdopRecognized: boolean;
+  giRegistered: boolean;
+  giRegistrationNumber: string | null;
+}
+
+export interface ModeratedProduct extends Product {
+  moderationNote?: string | null;
+  lastModerationAction?: string | null;
+  lastModeratedAt?: string | null;
+}
+
+export interface ArtisanProductInput {
+  title: string;
+  description: string;
+  category: CraftCategory;
+  craftDefinitionId?: string | undefined;
+  craftSlug?: string | undefined;
+  craftType?: string | undefined;
+  districtId?: string | undefined;
+  districtSlug?: string | undefined;
+  techniques?: string[] | undefined;
+  materials?: string[] | undefined;
+  fabric?: string | undefined;
+  originCluster?: string | undefined;
+  priceInPaise: number;
+  stockCount: number;
+  tags?: string[] | undefined;
+}
+
 export const api = {
   async getDistricts(division?: string): Promise<District[]> {
     const url = new URL(`${API_BASE}/districts`);
     if (division) url.searchParams.set('division', division);
     url.searchParams.set('pageSize', '50');
 
-    return fetchWithFallback(url.toString(), () => {
-      let items = DISTRICTS;
-      if (division) {
-        items = items.filter((d) => d.division.toLowerCase() === division.toLowerCase());
-      }
-      return items;
-    }).then((data) => (Array.isArray(data) ? data : (data as PaginatedResponse<District>).items));
+    const data = await fetchAuthenticated<PaginatedResponse<District> | District[]>(url.toString());
+    return Array.isArray(data) ? data : data.items;
   },
 
-  async getDistrict(slug: string): Promise<{ district: District; crafts: unknown[] } | null> {
-    return fetchWithFallback(`${API_BASE}/districts/${slug}`, () => {
-      const match = getDistrictBySlug(slug);
-      if (!match) return null;
-      return { district: match, crafts: getCraftsForDistrict(slug) };
-    });
+  async getDistrict(slug: string): Promise<{ district: District; crafts: DistrictCraftLink[] } | null> {
+    return fetchOptionalResource<{ district: District; crafts: DistrictCraftLink[] }>(
+      `${API_BASE}/districts/${encodeURIComponent(slug)}`,
+    );
   },
 
   async getCrafts(category?: string, giOnly?: boolean): Promise<CraftDefinition[]> {
@@ -316,40 +365,34 @@ export const api = {
     if (giOnly) url.searchParams.set('giOnly', 'true');
     url.searchParams.set('pageSize', '50');
 
-    return fetchWithFallback(url.toString(), () => {
-      let items = CRAFTS;
-      if (category) items = items.filter((c) => c.category === category);
-      if (giOnly) items = items.filter((c) => c.giRegistered);
-      return items;
-    }).then((data) => (Array.isArray(data) ? data : (data as PaginatedResponse<CraftDefinition>).items));
+    const data = await fetchAuthenticated<PaginatedResponse<CraftDefinition> | CraftDefinition[]>(
+      url.toString(),
+    );
+    return Array.isArray(data) ? data : data.items;
   },
 
-  async getCraft(slug: string): Promise<{ craft: CraftDefinition; districts: unknown[] } | null> {
-    return fetchWithFallback(`${API_BASE}/crafts/${slug}`, () => {
-      const match = getCraftBySlug(slug);
-      if (!match) return null;
-      return { craft: match, districts: getDistrictsForCraft(slug) };
-    });
+  async getCraft(slug: string): Promise<{ craft: CraftDefinition; districts: CraftDistrictLink[] } | null> {
+    return fetchOptionalResource<{ craft: CraftDefinition; districts: CraftDistrictLink[] }>(
+      `${API_BASE}/crafts/${encodeURIComponent(slug)}`,
+    );
   },
 
-  async getProducts(params?: ProductFilterParams): Promise<Product[]> {
+  async getProducts(params?: ProductFilterParams & { q?: string }): Promise<Product[]> {
     const url = new URL(`${API_BASE}/products`);
     if (params?.district) url.searchParams.set('district', params.district);
     if (params?.category) url.searchParams.set('category', params.category);
     if (params?.craft) url.searchParams.set('craft', params.craft);
+    if (params?.q?.trim()) url.searchParams.set('q', params.q.trim());
     if (params?.giCertifiedOnly) url.searchParams.set('giCertifiedOnly', 'true');
     if (params?.sort) url.searchParams.set('sort', params.sort);
     url.searchParams.set('pageSize', '50');
 
-    return fetchWithFallback(url.toString(), () => {
-      return filterProducts(params ?? {});
-    }).then((data) => (Array.isArray(data) ? data : (data as PaginatedResponse<Product>).items));
+    const data = await fetchAuthenticated<PaginatedResponse<Product> | Product[]>(url.toString());
+    return Array.isArray(data) ? data : data.items;
   },
 
   async getProduct(id: string): Promise<Product | null> {
-    return fetchWithFallback(`${API_BASE}/products/${id}`, () => {
-      return getProductById(id) ?? null;
-    });
+    return fetchOptionalResource<Product>(`${API_BASE}/products/${encodeURIComponent(id)}`);
   },
 
   // ── Orders & Payments API ───────────────────────────────────────────────────
@@ -391,7 +434,7 @@ export const api = {
   },
 
   async getOrderById(id: string, token?: string): Promise<Order | null> {
-    return fetchAuthenticated<Order | null>(`${API_BASE}/orders/${id}`, { token });
+    return fetchOptionalResource<Order>(`${API_BASE}/orders/${encodeURIComponent(id)}`, { token });
   },
 
   // ── Artisans API ────────────────────────────────────────────────────────────
@@ -466,6 +509,129 @@ export const api = {
 
   async getAdminAuditLogs(token: string): Promise<AdminAuditLogEntry[]> {
     return fetchAuthenticated<AdminAuditLogEntry[]>(`${API_BASE}/admin/audit-logs`, {
+      token,
+    });
+  },
+
+  // ── Artisan Product CRUD & Admin Moderation API ─────────────────────────────
+  async getMyProducts(token: string): Promise<ModeratedProduct[]> {
+    return fetchAuthenticated<ModeratedProduct[]>(`${API_BASE}/products/mine`, {
+      token,
+    });
+  },
+
+  async createArtisanProduct(payload: ArtisanProductInput, token: string): Promise<Product> {
+    return fetchAuthenticated<Product>(`${API_BASE}/products`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      token,
+    });
+  },
+
+  async updateArtisanProduct(
+    id: string,
+    payload: Partial<ArtisanProductInput>,
+    token: string,
+  ): Promise<Product> {
+    return fetchAuthenticated<Product>(`${API_BASE}/products/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      token,
+    });
+  },
+
+  async getAdminProducts(token: string, status?: string): Promise<ModeratedProduct[]> {
+    const url = new URL(`${API_BASE}/admin/products`);
+    if (status && status !== 'all') {
+      url.searchParams.set('status', status);
+    }
+    return fetchAuthenticated<ModeratedProduct[]>(url.toString(), {
+      token,
+    });
+  },
+
+  async moderateAdminProduct(
+    id: string,
+    payload: { decision: 'approve' | 'reject'; reason?: string | undefined },
+    token: string,
+  ): Promise<{ product: ModeratedProduct; audit: AdminAuditLogEntry }> {
+    return fetchAuthenticated<{ product: ModeratedProduct; audit: AdminAuditLogEntry }>(
+      `${API_BASE}/admin/products/${encodeURIComponent(id)}/moderate`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        token,
+      },
+    );
+  },
+
+  // ── B3: Product Image Management API ────────────────────────────────────────
+  async uploadProductImage(
+    productId: string,
+    payload: {
+      fileName?: string | undefined;
+      mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+      dataBase64: string;
+      altText?: string | undefined;
+      isPrimary?: boolean | undefined;
+      replaceImageId?: string | undefined;
+    },
+    token: string,
+  ): Promise<ProductImage> {
+    return fetchAuthenticated<ProductImage>(
+      `${API_BASE}/products/${encodeURIComponent(productId)}/images`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        token,
+      },
+    );
+  },
+
+  async reorderProductImages(
+    productId: string,
+    payload: { imageIds: string[]; primaryImageId?: string | undefined },
+    token: string,
+  ): Promise<ProductImage[]> {
+    return fetchAuthenticated<ProductImage[]>(
+      `${API_BASE}/products/${encodeURIComponent(productId)}/images/reorder`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        token,
+      },
+    );
+  },
+
+  async deleteProductImage(
+    productId: string,
+    imageId: string,
+    token: string,
+  ): Promise<{ deletedImageId: string }> {
+    return fetchAuthenticated<{ deletedImageId: string }>(
+      `${API_BASE}/products/${encodeURIComponent(productId)}/images/${encodeURIComponent(imageId)}`,
+      {
+        method: 'DELETE',
+        token,
+      },
+    );
+  },
+
+  // ── B5: Buyer Order History & Tracking API ──────────────────────────────────
+  async getMyOrders(token: string): Promise<Order[]> {
+    return fetchAuthenticated<Order[]>(`${API_BASE}/orders`, {
+      token,
+    });
+  },
+
+  async cancelOrder(id: string, token: string): Promise<Order> {
+    return fetchAuthenticated<Order>(`${API_BASE}/orders/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
       token,
     });
   },

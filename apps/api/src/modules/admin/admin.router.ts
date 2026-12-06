@@ -13,7 +13,20 @@ import type {
 import { requireAuth } from '../../middleware/authenticate';
 import { requireRole } from '../../middleware/requireRole';
 import { artisansMap } from '../artisans';
-import { db, artisanProfilesTable, adminAuditLogsTable, usersTable } from '../../database';
+import {
+  db,
+  artisanProfilesTable,
+  adminAuditLogsTable,
+  usersTable,
+  productsTable,
+  districtsTable,
+} from '../../database';
+import {
+  mapDbRowToProduct,
+  fetchImagesForProducts,
+  fetchLatestProductModerationNotes,
+} from '../products/products.router';
+import { paymentsService } from '../payments/payments.service';
 
 export const adminRouter: Router = Router();
 
@@ -434,5 +447,308 @@ adminRouter.get(
       ok: true,
       data: adminAuditLogs,
     });
+  },
+);
+
+const productModerationQuerySchema = z.object({
+  status: z.enum(['draft', 'active', 'out_of_stock', 'archived', 'all']).default('all'),
+});
+
+const productModerationDecisionSchema = z
+  .object({
+    decision: z.enum(['approve', 'reject']),
+    reason: z.string().trim().max(1000).optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.decision === 'reject' && (!val.reason || val.reason.length < 3)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['reason'],
+        message: 'A rejection reason (at least 3 characters) is required.',
+      });
+    }
+  });
+
+/**
+ * GET /api/admin/products
+ * Lists artisan-submitted products for admin moderation (pending draft, active, archived/rejected).
+ * Protected: requires store_admin or platform_admin.
+ */
+adminRouter.get(
+  '/products',
+  requireAuth,
+  requireRole('store_admin'),
+  async (req: Request, res: Response) => {
+    const parsedQuery = productModerationQuerySchema.safeParse(req.query);
+    if (!parsedQuery.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid product moderation filter.',
+          details: parsedQuery.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const { status } = parsedQuery.data;
+
+    try {
+      const rows = await db
+        .select({
+          product: productsTable,
+          artisanShopName: artisanProfilesTable.shopName,
+          districtName: districtsTable.name,
+        })
+        .from(productsTable)
+        .leftJoin(artisanProfilesTable, eq(productsTable.artisanId, artisanProfilesTable.id))
+        .leftJoin(districtsTable, eq(productsTable.districtId, districtsTable.id))
+        .where(status === 'all' ? undefined : eq(productsTable.status, status))
+        .orderBy(desc(productsTable.updatedAt));
+
+      const productIds = rows.map((r) => r.product.id);
+      const [imagesMap, notesMap] = await Promise.all([
+        fetchImagesForProducts(productIds),
+        fetchLatestProductModerationNotes(productIds),
+      ]);
+
+      const items = rows.map((r) => {
+        const mapped = mapDbRowToProduct(r, imagesMap);
+        const note = notesMap.get(r.product.id);
+        return {
+          ...mapped,
+          moderationNote: note?.reason ?? null,
+          lastModerationAction: note?.action ?? null,
+          lastModeratedAt: note?.timestamp ?? null,
+        };
+      });
+
+      res.json({
+        ok: true,
+        data: items,
+      });
+    } catch (err) {
+      console.error('[Admin Products Query Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: {
+          code: 'DATABASE_ERROR',
+          message: 'Failed to load products for moderation.',
+        },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+/**
+ * PATCH /api/admin/products/:id/moderate
+ * Approves or rejects a product and records an immutable admin audit log entry atomically.
+ * Protected: requires store_admin or platform_admin.
+ */
+adminRouter.patch(
+  '/products/:id/moderate',
+  requireAuth,
+  requireRole('store_admin'),
+  async (req: Request, res: Response) => {
+    const adminUser = req.user;
+    if (!adminUser) {
+      res.status(401).json({
+        ok: false,
+        error: { code: 'UNAUTHORIZED', message: 'Authentication required.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
+    if (!isValidUuid(id)) {
+      res.status(400).json({
+        ok: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Invalid product ID.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const parsedBody = productModerationDecisionSchema.safeParse(req.body);
+    if (!parsedBody.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid moderation decision payload.',
+          details: parsedBody.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const { decision, reason } = parsedBody.data;
+
+    try {
+      const existingRows = await db
+        .select({
+          product: productsTable,
+          artisanShopName: artisanProfilesTable.shopName,
+          artisanUserId: artisanProfilesTable.userId,
+          districtName: districtsTable.name,
+        })
+        .from(productsTable)
+        .leftJoin(artisanProfilesTable, eq(productsTable.artisanId, artisanProfilesTable.id))
+        .leftJoin(districtsTable, eq(productsTable.districtId, districtsTable.id))
+        .where(eq(productsTable.id, id));
+
+      const match = existingRows[0];
+      if (!match) {
+        res.status(404).json({
+          ok: false,
+          error: { code: 'PRODUCT_NOT_FOUND', message: `Product with id "${id}" was not found.` },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      if (match.artisanUserId && match.artisanUserId === adminUser.id) {
+        res.status(403).json({
+          ok: false,
+          error: {
+            code: 'FORBIDDEN',
+            message: 'Administrators cannot moderate their own artisan products.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const previousStatus = match.product.status;
+      const nextStatus: typeof match.product.status =
+        decision === 'approve'
+          ? match.product.stockCount > 0
+            ? 'active'
+            : 'out_of_stock'
+          : 'archived';
+
+      const actionName = decision === 'approve' ? 'APPROVE_PRODUCT' : 'REJECT_PRODUCT';
+      const actorUuid = isValidUuid(adminUser.id)
+        ? adminUser.id
+        : '00000000-0000-4000-a000-000000000001';
+      const auditId = randomUUID();
+
+      const updatedRow = await db.transaction(async (tx) => {
+        const [updated] = await tx
+          .update(productsTable)
+          .set({
+            status: nextStatus,
+            updatedAt: new Date(),
+          })
+          .where(eq(productsTable.id, id))
+          .returning();
+
+        await tx.insert(adminAuditLogsTable).values({
+          id: auditId,
+          actorId: actorUuid,
+          action: actionName,
+          targetEntity: 'product',
+          targetId: id,
+          previousState: JSON.stringify({ status: previousStatus }),
+          newState: JSON.stringify({
+            status: nextStatus,
+            reason: reason ?? null,
+          }),
+        });
+
+        return updated;
+      });
+
+      if (!updatedRow) {
+        throw new Error('Product moderation update returned no row.');
+      }
+
+      const imagesMap = await fetchImagesForProducts([updatedRow.id]);
+      const product = mapDbRowToProduct(
+        {
+          product: updatedRow,
+          artisanShopName: match.artisanShopName,
+          districtName: match.districtName,
+        },
+        imagesMap,
+      );
+
+      const auditRecord = {
+        id: auditId,
+        actorId: adminUser.id,
+        action: actionName,
+        targetEntity: 'product',
+        targetId: id,
+        previousState: { status: previousStatus },
+        newState: { status: nextStatus, reason: reason ?? null },
+        timestamp: new Date().toISOString(),
+      };
+      adminAuditLogs.push(auditRecord);
+
+      res.json({
+        ok: true,
+        data: {
+          product: {
+            ...product,
+            moderationNote: reason ?? null,
+            lastModerationAction: actionName,
+            lastModeratedAt: auditRecord.timestamp,
+          },
+          audit: auditRecord,
+        },
+      });
+    } catch (err) {
+      console.error('[Admin Product Moderation Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: {
+          code: 'DATABASE_ERROR',
+          message: 'Failed to persist product moderation decision.',
+        },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+/**
+ * POST /api/admin/orders/reconcile-expired
+ * Releases reserved stock for abandoned pending Razorpay orders past TTL.
+ * Protected: requires store_admin or platform_admin.
+ */
+adminRouter.post(
+  '/orders/reconcile-expired',
+  requireAuth,
+  requireRole('store_admin'),
+  async (req: Request, res: Response) => {
+    const ttlSchema = z.object({
+      ttlMinutes: z.coerce.number().int().min(5).max(1440).default(30),
+    });
+    const parsed = ttlSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid reconciliation parameters.',
+          details: parsed.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    try {
+      const result = await paymentsService.releaseExpiredPendingOrders(parsed.data.ttlMinutes);
+      res.json({
+        ok: true,
+        data: result,
+      });
+    } catch (err) {
+      console.error('[Admin Order Reconcile Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: {
+          code: 'DATABASE_ERROR',
+          message: 'Failed to reconcile expired pending orders.',
+        },
+      } satisfies ApiResponse<never>);
+    }
   },
 );

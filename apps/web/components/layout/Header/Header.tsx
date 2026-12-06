@@ -74,6 +74,12 @@ export function Header() {
           <Link href="/about" className={styles.navLink}>
             About
           </Link>
+
+          {isSignedIn && (
+            <Link href="/orders" className={styles.navLink}>
+              My Orders
+            </Link>
+          )}
         </nav>
 
         {/* Header Actions */}
@@ -198,6 +204,16 @@ export function Header() {
           >
             About
           </Link>
+
+          {isSignedIn && (
+            <Link
+              href="/orders"
+              className={styles.navLink}
+              onClick={() => setMobileMenuOpen(false)}
+            >
+              My Orders
+            </Link>
+          )}
 
           <Link
             href="/admin"

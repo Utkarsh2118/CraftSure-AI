@@ -7,27 +7,129 @@ describe('Web API Client (apps/web/lib/api/client)', () => {
   });
 
   describe('Catalogue Queries (Districts, Crafts, Products)', () => {
-    it('returns districts with fallback when fetch fails or returns offline', async () => {
+    it('returns districts from live API', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          data: {
+            items: [
+              {
+                id: 'dist-lucknow',
+                slug: 'lucknow',
+                name: 'Lucknow',
+                division: 'Lucknow Division',
+                state: 'Uttar Pradesh',
+                heroImageUrl: null,
+                overview: 'Chikankari hub',
+                odopPortalUrl: 'https://odopup.in/en/districts',
+                odopFocalCrafts: ['Chikankari'],
+                isActive: true,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+            total: 1,
+            page: 1,
+            pageSize: 50,
+            hasNextPage: false,
+          },
+        }),
+      } as Response);
+
       const districts = await api.getDistricts();
       expect(Array.isArray(districts)).toBe(true);
-      expect(districts.length).toBeGreaterThan(0);
-      expect(districts[0]).toHaveProperty('slug');
-      expect(districts[0]).toHaveProperty('name');
+      expect(districts.length).toBe(1);
+      expect(districts[0]).toHaveProperty('slug', 'lucknow');
+      expect(districts[0]).toHaveProperty('name', 'Lucknow');
     });
 
-    it('returns craft definition for a valid slug', async () => {
+    it('returns craft definition for a valid slug and null on 404', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          data: {
+            craft: {
+              id: 'craft-lucknow-chikankari',
+              slug: 'lucknow-chikankari',
+              name: 'Lucknow Chikankari',
+              category: 'textiles_handloom',
+              giRegistered: true,
+              giRegistrationNumber: '119',
+              giRegistrationYear: 2008,
+              description: 'Chikankari embroidery',
+              historicalContext: '',
+              standardTechniques: ['Bakhiya'],
+              typicalMaterials: ['Mulmul'],
+              isActive: true,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            },
+            districts: [],
+          },
+        }),
+      } as Response);
+
       const result = await api.getCraft('lucknow-chikankari');
       expect(result).not.toBeNull();
       expect(result?.craft.name).toBe('Lucknow Chikankari');
       expect(result?.craft.category).toBe('textiles_handloom');
+
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        json: async () => ({
+          ok: false,
+          error: { code: 'CRAFT_NOT_FOUND', message: 'Not found' },
+        }),
+      } as Response);
+
+      const missing = await api.getCraft('unknown-craft');
+      expect(missing).toBeNull();
     });
 
-    it('returns filtered products with integer paise pricing', async () => {
-      const products = await api.getProducts({ craft: 'lucknow-chikankari' });
+    it('returns filtered products with integer paise pricing and forwards q search param', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          data: {
+            items: [
+              {
+                id: '10000000-0000-4000-8000-000000000001',
+                artisanId: '',
+                artisanShopName: 'CraftSure Reference Catalogue',
+                title: 'Hand-embroidered Mulmul Chikankari Kurta',
+                description: 'Pure mulmul kurta',
+                craftType: 'chikankari',
+                techniques: ['Bakhiya'],
+                priceInPaise: 285000,
+                stockCount: 8,
+                images: [],
+                status: 'active',
+                tags: [],
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+            total: 1,
+            page: 1,
+            pageSize: 50,
+            hasNextPage: false,
+          },
+        }),
+      } as Response);
+
+      const products = await api.getProducts({ craft: 'lucknow-chikankari', q: 'Kurta' });
       expect(Array.isArray(products)).toBe(true);
-      expect(products.length).toBeGreaterThan(0);
+      expect(products.length).toBe(1);
       expect(typeof products[0]?.priceInPaise).toBe('number');
       expect(Number.isInteger(products[0]?.priceInPaise)).toBe(true);
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining('q=Kurta'),
+        expect.any(Object),
+      );
     });
   });
 

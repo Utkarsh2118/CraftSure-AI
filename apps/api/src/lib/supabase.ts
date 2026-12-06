@@ -32,6 +32,35 @@ function initSupabaseAuthClient(): SupabaseClient | null {
 
 export const supabaseAuthClient = initSupabaseAuthClient();
 
+export const PRODUCT_IMAGES_BUCKET =
+  process.env['SUPABASE_PRODUCT_IMAGES_BUCKET']?.trim() || 'product-images';
+
+/**
+ * Initializes server-side Supabase Storage client using SUPABASE_SERVICE_ROLE_KEY.
+ * Strictly server-side; never exposed to browser clients.
+ */
+function initSupabaseStorageClient(): SupabaseClient | null {
+  const url = env.SUPABASE_URL?.trim();
+  const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (!url || !serviceKey) {
+    return null;
+  }
+  try {
+    return createClient(url, serviceKey, {
+      auth: {
+        autoRefreshToken: false,
+        persistSession: false,
+      },
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unknown initialization error';
+    console.warn(`[Supabase Storage Init Warning] Could not initialize storage client: ${message}`);
+    return null;
+  }
+}
+
+export const supabaseStorageClient = initSupabaseStorageClient();
+
 export interface SupabaseAuthResult {
   readonly user: User | null;
   readonly error: Error | null;

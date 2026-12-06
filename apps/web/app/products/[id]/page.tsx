@@ -1,41 +1,116 @@
-import { notFound } from 'next/navigation';
+'use client';
+
+import { useEffect, useState, useCallback } from 'react';
+import { useParams } from 'next/navigation';
 import Link from 'next/link';
-import type { Metadata } from 'next';
 import { ShieldCheck, MapPin, Award } from 'lucide-react';
 import { Header } from '@/components/layout/Header/Header';
 import { Badge } from '@/components/ui/Badge/Badge';
-import { PRODUCTS, getProductById } from '@/lib/data/catalogue';
+import { api } from '@/lib/api/client';
 import { formatPaise } from '@/lib/utils/currency';
+import type { Product } from '@craftsure/shared-types';
 import { ProductActions } from './ProductActions';
 import styles from './page.module.css';
 
-interface PageProps {
-  params: Promise<{ id: string }>;
-}
+export default function ProductDetailPage() {
+  const params = useParams<{ id: string }>();
+  const productId = typeof params?.id === 'string' ? params.id : '';
 
-export async function generateStaticParams() {
-  return PRODUCTS.map((p) => ({
-    id: p.id,
-  }));
-}
+  const [product, setProduct] = useState<Product | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
-  const { id } = await params;
-  const product = getProductById(id);
-  if (!product) return { title: 'Product Not Found | CraftSure AI' };
+  const loadProduct = useCallback(async () => {
+    if (!productId) {
+      setIsLoading(false);
+      return;
+    }
+    setIsLoading(true);
+    setErrorMessage(null);
+    try {
+      const fetched = await api.getProduct(productId);
+      setProduct(fetched);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Failed to load product details from the server.',
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  }, [productId]);
 
-  return {
-    title: `${product.title} | Authentic UP Crafts | CraftSure AI`,
-    description: product.description,
-  };
-}
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      if (!productId) {
+        if (active) setIsLoading(false);
+        return;
+      }
+      try {
+        const fetched = await api.getProduct(productId);
+        if (!active) return;
+        setProduct(fetched);
+        setErrorMessage(null);
+      } catch (err) {
+        if (!active) return;
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Failed to load product details from the server.',
+        );
+      } finally {
+        if (active) setIsLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [productId]);
 
-export default async function ProductDetailPage({ params }: PageProps) {
-  const { id } = await params;
-  const product = getProductById(id);
+  if (isLoading) {
+    return (
+      <>
+        <Header />
+        <main className={styles.main} id="main-content">
+          <div className="container" style={{ padding: '4rem 0', textAlign: 'center' }}>
+            <p style={{ color: 'var(--color-text-secondary)' }}>Loading product details...</p>
+          </div>
+        </main>
+      </>
+    );
+  }
+
+  if (errorMessage) {
+    return (
+      <>
+        <Header />
+        <main className={styles.main} id="main-content">
+          <div className="container" style={{ padding: '4rem 0', textAlign: 'center' }}>
+            <div role="alert" style={{ marginBottom: '1rem', color: '#b91c1c' }}>
+              {errorMessage}
+            </div>
+            <button type="button" onClick={() => void loadProduct()}>
+              Retry
+            </button>
+          </div>
+        </main>
+      </>
+    );
+  }
 
   if (!product) {
-    notFound();
+    return (
+      <>
+        <Header />
+        <main className={styles.main} id="main-content">
+          <div className="container" style={{ padding: '4rem 0', textAlign: 'center' }}>
+            <h1>Product Not Found</h1>
+            <p style={{ color: 'var(--color-text-secondary)', margin: '1rem 0' }}>
+              This handcrafted item could not be found or is no longer available.
+            </p>
+            <Link href="/browse">Return to Marketplace</Link>
+          </div>
+        </main>
+      </>
+    );
   }
 
   const primaryImage = product.images[0];
@@ -152,4 +227,3 @@ export default async function ProductDetailPage({ params }: PageProps) {
     </>
   );
 }
-

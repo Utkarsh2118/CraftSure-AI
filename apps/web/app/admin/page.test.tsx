@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import React from 'react';
 import type { User } from '@supabase/supabase-js';
 import AdminConsolePage from './page';
@@ -165,5 +165,104 @@ describe('AdminConsolePage Role Separation (apps/web/app/admin/page)', () => {
       await screen.findByText(/no persisted artisan applications were found in the database/i),
     ).toBeInTheDocument();
     expect(screen.queryByText('Awadh Heritage Crafts')).not.toBeInTheDocument();
+  });
+
+  it('allows admin to inspect pending products, require rejection reason, and approve product', async () => {
+    vi.spyOn(AuthContextModule, 'useAuth').mockReturnValue({
+      user: { id: 'sa1', email: 'storeadmin@craftsure.ai' } as unknown as User,
+      session: null,
+      profile: {
+        id: 'sa1',
+        email: 'storeadmin@craftsure.ai',
+        role: 'store_admin',
+        displayName: 'Store Admin',
+      },
+      artisanProfile: null,
+      token: 'jwt-store-admin-b2',
+      isLoading: false,
+      profileError: null,
+      isAuthenticated: true,
+      syncSessionProfile: vi.fn(),
+      refreshProfile: vi.fn(),
+      signInWithGoogle: vi.fn(),
+      signOut: vi.fn(),
+    });
+
+    vi.spyOn(api, 'getAdminVerifications').mockResolvedValue([]);
+    vi.spyOn(api, 'getAdminProducts').mockResolvedValue([
+      {
+        id: '70000000-0000-4000-8000-000000000001',
+        artisanId: 'p1',
+        artisanShopName: 'Awadh Heritage Crafts',
+        title: 'Pending Chikankari Kurta',
+        description: 'Pure mulmul cotton kurta.',
+        category: 'textiles_handloom',
+        craftType: 'chikankari',
+        techniques: ['Bakhiya'],
+        materials: ['Mulmul'],
+        originDistrict: 'Lucknow',
+        isGiCraftItem: false,
+        priceInPaise: 285000,
+        stockCount: 4,
+        images: [],
+        status: 'draft',
+        tags: [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        moderationNote: null,
+      },
+    ]);
+    const moderateSpy = vi.spyOn(api, 'moderateAdminProduct').mockResolvedValue({
+      product: {
+        id: '70000000-0000-4000-8000-000000000001',
+        artisanId: 'p1',
+        artisanShopName: 'Awadh Heritage Crafts',
+        title: 'Pending Chikankari Kurta',
+        description: 'Pure mulmul cotton kurta.',
+        category: 'textiles_handloom',
+        craftType: 'chikankari',
+        techniques: ['Bakhiya'],
+        materials: ['Mulmul'],
+        originDistrict: 'Lucknow',
+        isGiCraftItem: false,
+        priceInPaise: 285000,
+        stockCount: 4,
+        images: [],
+        status: 'active',
+        tags: [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        moderationNote: null,
+      },
+      audit: {
+        id: 'aud-1',
+        actorId: 'sa1',
+        action: 'APPROVE_PRODUCT',
+        targetEntity: 'product',
+        targetId: '70000000-0000-4000-8000-000000000001',
+        previousState: { status: 'draft' },
+        newState: { status: 'active' },
+        timestamp: new Date().toISOString(),
+      },
+    });
+
+    render(<AdminConsolePage />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /product moderation/i }));
+
+    expect(await screen.findByRole('heading', { name: 'Pending Chikankari Kurta' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /reject with reason/i }));
+    expect(await screen.findByText(/please provide a rejection reason/i)).toBeInTheDocument();
+    expect(moderateSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /approve & publish/i }));
+    await waitFor(() => {
+      expect(moderateSpy).toHaveBeenCalledWith(
+        '70000000-0000-4000-8000-000000000001',
+        { decision: 'approve' },
+        'jwt-store-admin-b2',
+      );
+    });
   });
 });

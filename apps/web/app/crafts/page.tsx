@@ -1,11 +1,13 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { Search, ShieldCheck, ArrowUpRight, Sparkles, X } from 'lucide-react';
 import { Header } from '@/components/layout/Header/Header';
 import { Badge } from '@/components/ui/Badge/Badge';
-import { CRAFTS, CRAFT_DISTRICT_LINKS, DISTRICTS } from '@/lib/data/catalogue';
+import { api } from '@/lib/api/client';
+import { CRAFT_DISTRICT_LINKS } from '@/lib/data/catalogue';
+import type { CraftDefinition, District } from '@craftsure/shared-types';
 import styles from './page.module.css';
 
 const CATEGORIES = [
@@ -19,12 +21,61 @@ const CATEGORIES = [
 ];
 
 export default function CraftsPage() {
+  const [crafts, setCrafts] = useState<CraftDefinition[]>([]);
+  const [districts, setDistricts] = useState<District[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [giOnly, setGiOnly] = useState(false);
 
+  const loadCrafts = useCallback(async () => {
+    setIsLoading(true);
+    setErrorMessage(null);
+    try {
+      const [craftsData, districtsData] = await Promise.all([
+        api.getCrafts(),
+        api.getDistricts().catch(() => [] as District[]),
+      ]);
+      setCrafts(craftsData);
+      setDistricts(districtsData);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Unable to load traditional crafts from server.',
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const [craftsData, districtsData] = await Promise.all([
+          api.getCrafts(),
+          api.getDistricts().catch(() => [] as District[]),
+        ]);
+        if (!active) return;
+        setCrafts(craftsData);
+        setDistricts(districtsData);
+        setErrorMessage(null);
+      } catch (err) {
+        if (!active) return;
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Unable to load traditional crafts from server.',
+        );
+      } finally {
+        if (active) setIsLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const filteredCrafts = useMemo(() => {
-    return CRAFTS.filter((c) => {
+    return crafts.filter((c) => {
       const matchesCategory =
         selectedCategory === 'all' || c.category === selectedCategory;
 
@@ -41,7 +92,7 @@ export default function CraftsPage() {
 
       return matchesCategory && matchesGi && matchesSearch;
     });
-  }, [searchQuery, selectedCategory, giOnly]);
+  }, [crafts, searchQuery, selectedCategory, giOnly]);
 
   const resetFilters = () => {
     setSearchQuery('');
@@ -88,14 +139,14 @@ export default function CraftsPage() {
 
               <div className={styles.heroStats}>
                 <div className={styles.stat}>
-                  <strong>{CRAFTS.length}</strong>
+                  <strong>{crafts.length}</strong>
                   <span>Craft traditions</span>
                 </div>
 
                 <div className={styles.statDivider}></div>
 
                 <div className={styles.stat}>
-                  <strong>{CRAFTS.filter((c) => c.giRegistered).length}</strong>
+                  <strong>{crafts.filter((c) => c.giRegistered).length}</strong>
                   <span>GI recognised crafts</span>
                 </div>
 
@@ -210,14 +261,25 @@ export default function CraftsPage() {
 
           {/* CRAFT CARDS */}
           <section className={styles.directory} aria-label="Crafts Directory">
-            {filteredCrafts.length > 0 ? (
+            {errorMessage ? (
+              <div role="alert" style={{ padding: '2rem', textAlign: 'center' }}>
+                <p style={{ color: '#b91c1c', marginBottom: '1rem' }}>{errorMessage}</p>
+                <button type="button" onClick={() => void loadCrafts()}>
+                  Retry
+                </button>
+              </div>
+            ) : isLoading ? (
+              <div style={{ padding: '3rem 0', textAlign: 'center', color: 'var(--color-text-secondary)' }}>
+                Loading UP traditional crafts...
+              </div>
+            ) : filteredCrafts.length > 0 ? (
               <div className={styles.grid}>
                 {filteredCrafts.map((craft, index) => {
                   const links = CRAFT_DISTRICT_LINKS.filter(
                     (l) => l.craftSlug === craft.slug,
                   );
 
-                  const primaryDistrict = DISTRICTS.find(
+                  const primaryDistrict = districts.find(
                     (d) => d.slug === links[0]?.districtSlug,
                   );
 

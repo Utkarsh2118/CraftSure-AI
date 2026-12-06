@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { eq, desc } from 'drizzle-orm';
+import { and, eq, desc, inArray } from 'drizzle-orm';
 import type { ApiResponse, Order, OrderLineItem, OrderStatus } from '@craftsure/shared-types';
 import { db, ordersTable, orderItemsTable, usersTable } from '../../database';
 import { requireAuth } from '../../middleware/authenticate';
@@ -128,6 +128,9 @@ ordersRouter.post('/', async (req: Request, res: Response) => {
     const validBuyerId = isValidUuid(req.user?.id) ? req.user.id : null;
 
     await db.transaction(async (tx) => {
+      // Atomically reserve/decrement inventory before creating the order
+      await paymentsService.reserveInventoryInTx(tx, orderLineItems);
+
       // Ensure user record exists if buyerId is provided to satisfy foreign key
       if (validBuyerId && req.user) {
         await tx
@@ -178,6 +181,13 @@ ordersRouter.post('/', async (req: Request, res: Response) => {
 
     persistedInDb = true;
   } catch (dbErr) {
+    if (dbErr instanceof PaymentError) {
+      res.status(dbErr.status).json({
+        ok: false,
+        error: { code: dbErr.code, message: dbErr.message },
+      } satisfies ApiResponse<never>);
+      return;
+    }
     console.warn(
       '[Orders DB Persistence Warning] PostgreSQL storage failed:',
       (dbErr as Error).message,
@@ -391,4 +401,183 @@ ordersRouter.get('/:id', requireAuth, async (req: Request, res: Response) => {
   };
 
   res.json(responseBody);
+});
+
+/**
+ * POST /api/orders/:id/cancel
+ * Cancels an eligible ('pending' or 'confirmed') order owned by the buyer (or admin)
+ * and atomically restores reserved inventory in PostgreSQL.
+ */
+ordersRouter.post('/:id/cancel', requireAuth, async (req: Request, res: Response) => {
+  const authUser = req.user!;
+  const isAdmin = isAdminRole(authUser.role);
+  const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
+
+  try {
+    const [dbOrder] = await db.select().from(ordersTable).where(eq(ordersTable.id, id));
+    if (dbOrder) {
+      if (!isAdmin && dbOrder.buyerId !== authUser.id) {
+        res.status(403).json({
+          ok: false,
+          error: {
+            code: 'FORBIDDEN',
+            message: 'You do not have permission to cancel this order.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      if (dbOrder.paymentStatus === 'paid') {
+        res.status(400).json({
+          ok: false,
+          error: {
+            code: 'REFUND_REQUIRED',
+            message: 'Paid orders cannot be cancelled directly without an authorized refund flow.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      if (dbOrder.status !== 'pending' && dbOrder.status !== 'confirmed') {
+        res.status(400).json({
+          ok: false,
+          error: {
+            code: 'INVALID_ORDER_STATE',
+            message: `Order in status "${dbOrder.status}" cannot be cancelled.`,
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const dbItems = await db
+        .select()
+        .from(orderItemsTable)
+        .where(eq(orderItemsTable.orderId, id));
+
+      const updatedOrder = await db.transaction(async (tx) => {
+        const [cancelled] = await tx
+          .update(ordersTable)
+          .set({
+            status: 'cancelled',
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(ordersTable.id, id),
+              inArray(ordersTable.status, ['pending', 'confirmed']),
+              eq(ordersTable.paymentStatus, 'pending'),
+            ),
+          )
+          .returning();
+
+        if (!cancelled) {
+          return null;
+        }
+
+        await paymentsService.restoreInventoryInTx(
+          tx,
+          dbItems.map((i) => ({ productId: i.productId, quantity: i.quantity })),
+        );
+
+        return cancelled;
+      });
+
+      if (!updatedOrder) {
+        res.status(409).json({
+          ok: false,
+          error: {
+            code: 'CONFLICT',
+            message: 'Order state changed concurrently and could not be cancelled.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const order: Order = {
+        id: updatedOrder.id,
+        buyerId: updatedOrder.buyerId ?? 'guest-buyer',
+        status: updatedOrder.status as OrderStatus,
+        paymentMethod: updatedOrder.paymentMethod,
+        paymentStatus: updatedOrder.paymentStatus as 'pending' | 'paid' | 'failed' | 'refunded',
+        lineItems: dbItems.map((item) => ({
+          productId: item.productId ?? '',
+          quantity: item.quantity,
+          snapshotPriceInPaise: item.snapshotPriceInPaise,
+          snapshotTitle: item.snapshotTitle,
+          snapshotImageUrl: item.snapshotImageUrl,
+        })),
+        shippingAddress: {
+          line1: updatedOrder.shippingAddressLine1,
+          line2: updatedOrder.shippingAddressLine2 ?? undefined,
+          city: updatedOrder.shippingCity,
+          state: updatedOrder.shippingState,
+          pincode: updatedOrder.shippingPincode,
+          country: updatedOrder.shippingCountry,
+        },
+        totalInPaise: updatedOrder.totalInPaise,
+        createdAt: updatedOrder.createdAt.toISOString(),
+        updatedAt: updatedOrder.updatedAt.toISOString(),
+      };
+
+      ordersMap.set(id, order);
+      res.json({ ok: true, data: order } satisfies ApiResponse<Order>);
+      return;
+    }
+  } catch (err) {
+    console.error('[Orders Cancel Error]', (err as Error).message);
+    if (process.env['NODE_ENV'] !== 'test') {
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to cancel order.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+  }
+
+  const cachedOrder = process.env['NODE_ENV'] === 'test' ? ordersMap.get(id) : undefined;
+  if (!cachedOrder) {
+    res.status(404).json({
+      ok: false,
+      error: { code: 'ORDER_NOT_FOUND', message: `Order with ID "${id}" was not found.` },
+    } satisfies ApiResponse<never>);
+    return;
+  }
+
+  if (!isAdmin && cachedOrder.buyerId !== authUser.id) {
+    res.status(403).json({
+      ok: false,
+      error: { code: 'FORBIDDEN', message: 'You do not have permission to cancel this order.' },
+    } satisfies ApiResponse<never>);
+    return;
+  }
+
+  if (cachedOrder.paymentStatus === 'paid') {
+    res.status(400).json({
+      ok: false,
+      error: {
+        code: 'REFUND_REQUIRED',
+        message: 'Paid orders cannot be cancelled directly without an authorized refund flow.',
+      },
+    } satisfies ApiResponse<never>);
+    return;
+  }
+
+  if (cachedOrder.status !== 'pending' && cachedOrder.status !== 'confirmed') {
+    res.status(400).json({
+      ok: false,
+      error: {
+        code: 'INVALID_ORDER_STATE',
+        message: `Order in status "${cachedOrder.status}" cannot be cancelled.`,
+      },
+    } satisfies ApiResponse<never>);
+    return;
+  }
+
+  const cancelledOrder: Order = {
+    ...cachedOrder,
+    status: 'cancelled',
+    updatedAt: new Date().toISOString(),
+  };
+  ordersMap.set(id, cancelledOrder);
+  res.json({ ok: true, data: cancelledOrder } satisfies ApiResponse<Order>);
 });

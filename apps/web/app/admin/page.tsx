@@ -1,7 +1,7 @@
 
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import {
   ShieldCheck,
@@ -10,6 +10,7 @@ import {
   FileText,
   AlertTriangle,
   Lock,
+  Package,
 } from 'lucide-react';
 
 import { Header } from '@/components/layout/Header/Header';
@@ -18,8 +19,10 @@ import {
   api,
   ApiClientError,
   type AdminAuditLogEntry,
+  type ModeratedProduct,
 } from '@/lib/api/client';
 import { useAuth } from '@/lib/auth/AuthContext';
+import { formatPaise } from '@/lib/utils/currency';
 
 import type {
   ApprovalStatus,
@@ -53,6 +56,16 @@ export default function AdminConsolePage() {
   const [isErrorFeedback, setIsErrorFeedback] = useState(false);
   const [auditLogs, setAuditLogs] = useState<AdminAuditLogEntry[]>([]);
   const [loadedForToken, setLoadedForToken] = useState<string | null>(null);
+
+  // Product Moderation Tab State
+  const [activeTab, setActiveTab] = useState<'verifications' | 'products'>('verifications');
+  const [productFilter, setProductFilter] = useState<'draft' | 'active' | 'archived' | 'all'>('draft');
+  const [adminProducts, setAdminProducts] = useState<ModeratedProduct[]>([]);
+  const [selectedProduct, setSelectedProduct] = useState<ModeratedProduct | null>(null);
+  const [productsLoading, setProductsLoading] = useState(false);
+  const [productsError, setProductsError] = useState<string | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [isModeratingProduct, setIsModeratingProduct] = useState(false);
 
   const isLoading = Boolean(
     token && isAdmin && loadedForToken !== token,
@@ -264,6 +277,104 @@ export default function AdminConsolePage() {
     setTimeout(() => setAuditFeedback(null), 4000);
   };
 
+  const loadAdminProducts = useCallback(
+    async (activeToken: string, statusFilter: string) => {
+      setProductsLoading(true);
+      setProductsError(null);
+      try {
+        const items = await api.getAdminProducts(activeToken, statusFilter);
+        setAdminProducts(items);
+        setSelectedProduct((prev) => {
+          if (!items.length) return null;
+          if (prev) {
+            const matched = items.find((p) => p.id === prev.id);
+            if (matched) return matched;
+          }
+          return items[0] ?? null;
+        });
+      } catch (err) {
+        setProductsError(
+          err instanceof Error ? err.message : 'Failed to load products for moderation.',
+        );
+      } finally {
+        setProductsLoading(false);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (activeTab !== 'products' || !token || !isAdmin) return;
+    let active = true;
+    void (async () => {
+      try {
+        const items = await api.getAdminProducts(token, productFilter);
+        if (!active) return;
+        setProductsError(null);
+        setAdminProducts(items);
+        setSelectedProduct((prev) => {
+          if (!items.length) return null;
+          if (prev) {
+            const matched = items.find((p) => p.id === prev.id);
+            if (matched) return matched;
+          }
+          return items[0] ?? null;
+        });
+      } catch (err) {
+        if (!active) return;
+        setProductsError(
+          err instanceof Error ? err.message : 'Failed to load products for moderation.',
+        );
+      } finally {
+        if (active) setProductsLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [activeTab, productFilter, token, isAdmin]);
+
+  const handleModerateProduct = async (decision: 'approve' | 'reject') => {
+    if (!selectedProduct || !token) return;
+    const trimmedReason = rejectReason.trim();
+    if (decision === 'reject' && trimmedReason.length < 3) {
+      setIsErrorFeedback(true);
+      setAuditFeedback('Please provide a rejection reason (at least 3 characters).');
+      return;
+    }
+
+    setIsModeratingProduct(true);
+    try {
+      const result = await api.moderateAdminProduct(
+        selectedProduct.id,
+        {
+          decision,
+          ...(trimmedReason ? { reason: trimmedReason } : {}),
+        },
+        token,
+      );
+
+      setIsErrorFeedback(false);
+      setAuditFeedback(
+        decision === 'approve'
+          ? `Approved and published "${result.product.title}".`
+          : `Rejected "${result.product.title}" with recorded reason.`,
+      );
+      setRejectReason('');
+      if (isPlatformAdmin && result.audit) {
+        setAuditLogs((prev) => [result.audit, ...prev]);
+      }
+      await loadAdminProducts(token, productFilter);
+    } catch (err) {
+      setIsErrorFeedback(true);
+      setAuditFeedback(
+        err instanceof Error ? err.message : 'Failed to moderate product.',
+      );
+    } finally {
+      setIsModeratingProduct(false);
+    }
+  };
+
   // Authentication loading screen
   if (authLoading) {
     return (
@@ -462,7 +573,220 @@ export default function AdminConsolePage() {
             </div>
           )}
 
-          <div className={styles.layout}>
+          <div style={{ display: 'flex', gap: 10, marginBottom: 20, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className={activeTab === 'verifications' ? styles.primaryAction : styles.secondaryAction}
+              onClick={() => setActiveTab('verifications')}
+            >
+              <ShieldCheck size={16} /> Artisan Verifications ({artisans.length})
+            </button>
+            <button
+              type="button"
+              className={activeTab === 'products' ? styles.primaryAction : styles.secondaryAction}
+              onClick={() => {
+                setProductsLoading(true);
+                setActiveTab('products');
+              }}
+            >
+              <Package size={16} /> Product Moderation
+            </button>
+          </div>
+
+          {activeTab === 'products' ? (
+            <div className={styles.layout}>
+              <aside className={styles.sidebar}>
+                <h2 className={styles.sidebarTitle}>
+                  Products Queue ({adminProducts.length})
+                </h2>
+
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
+                  {(
+                    [
+                      { key: 'draft', label: 'Pending' },
+                      { key: 'active', label: 'Published' },
+                      { key: 'archived', label: 'Rejected' },
+                      { key: 'all', label: 'All' },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      className={
+                        productFilter === tab.key ? styles.primaryAction : styles.secondaryAction
+                      }
+                      style={{ padding: '4px 10px', fontSize: '0.8rem' }}
+                      onClick={() => {
+                        setProductsLoading(true);
+                        setProductFilter(tab.key);
+                      }}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                {productsLoading && (
+                  <p className={styles.helperText}>Loading products for moderation...</p>
+                )}
+
+                {productsError && (
+                  <div role="alert" style={{ color: '#b91c1c', fontSize: '0.88rem', marginBottom: 10 }}>
+                    <p style={{ margin: '0 0 8px' }}>{productsError}</p>
+                    <button
+                      type="button"
+                      className={styles.secondaryAction}
+                      onClick={() => token && void loadAdminProducts(token, productFilter)}
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+
+                {!productsLoading && !productsError && adminProducts.length === 0 && (
+                  <p className={styles.helperText}>
+                    No products found in this moderation status.
+                  </p>
+                )}
+
+                <div className={styles.artisanList}>
+                  {adminProducts.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`${styles.artisanCard} ${
+                        selectedProduct?.id === item.id ? styles.artisanCardActive : ''
+                      }`}
+                      onClick={() => setSelectedProduct(item)}
+                    >
+                      <span className={styles.shopName}>{item.title}</span>
+                      <span className={styles.helperText} style={{ display: 'block', marginTop: 4 }}>
+                        {item.artisanShopName ?? 'Workshop'} &bull; {formatPaise(item.priceInPaise)}{' '}
+                        &bull; {item.status === 'draft' ? 'Pending Review' : item.status}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </aside>
+
+              <section className={styles.detailPanel}>
+                {selectedProduct ? (
+                  <div className={styles.cardBox}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'flex-start',
+                        gap: 12,
+                        flexWrap: 'wrap',
+                        marginBottom: 12,
+                      }}
+                    >
+                      <div>
+                        <h2 className={styles.cardBoxTitle} style={{ marginBottom: 4 }}>
+                          {selectedProduct.title}
+                        </h2>
+                        <p className={styles.cardBoxDesc} style={{ margin: 0 }}>
+                          Workshop: <strong>{selectedProduct.artisanShopName ?? 'Unassigned'}</strong>{' '}
+                          &bull; District: {selectedProduct.originDistrict ?? 'Uttar Pradesh'}
+                        </p>
+                      </div>
+                      <Badge variant={selectedProduct.status === 'active' ? 'gi' : 'district'}>
+                        {selectedProduct.status === 'draft'
+                          ? 'Pending Review'
+                          : selectedProduct.status}
+                      </Badge>
+                    </div>
+
+                    <p style={{ lineHeight: 1.6, marginBottom: 16 }}>
+                      {selectedProduct.description}
+                    </p>
+
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+                        gap: 10,
+                        marginBottom: 16,
+                        fontSize: '0.9rem',
+                      }}
+                    >
+                      <div>
+                        <strong>Price:</strong> {formatPaise(selectedProduct.priceInPaise)}
+                      </div>
+                      <div>
+                        <strong>Stock:</strong> {selectedProduct.stockCount}
+                      </div>
+                      <div>
+                        <strong>Category:</strong>{' '}
+                        {(selectedProduct.category ?? 'other').replace(/_/g, ' ')}
+                      </div>
+                      <div>
+                        <strong>Craft:</strong> {selectedProduct.craftType}
+                      </div>
+                      <div>
+                        <strong>GI Item:</strong> {selectedProduct.isGiCraftItem ? 'Yes' : 'No'}
+                      </div>
+                    </div>
+
+                    {selectedProduct.moderationNote && (
+                      <div
+                        style={{
+                          padding: '10px 14px',
+                          borderRadius: 8,
+                          background: '#f8fafc',
+                          border: '1px solid #e2e8f0',
+                          marginBottom: 16,
+                          fontSize: '0.88rem',
+                        }}
+                      >
+                        <strong>Last Moderation Note:</strong> {selectedProduct.moderationNote}
+                      </div>
+                    )}
+
+                    <label style={{ display: 'grid', gap: 6, marginBottom: 14, fontSize: '0.9rem' }}>
+                      <span>Moderation Note / Rejection Reason</span>
+                      <textarea
+                        rows={2}
+                        value={rejectReason}
+                        onChange={(e) => setRejectReason(e.target.value)}
+                        placeholder="Required when rejecting (e.g., Clarify fabric composition and dimensions)"
+                        style={{ padding: '8px 12px', borderRadius: 8, border: '1px solid #d1d5db' }}
+                      />
+                    </label>
+
+                    <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className={styles.primaryAction}
+                        disabled={isModeratingProduct}
+                        onClick={() => void handleModerateProduct('approve')}
+                      >
+                        Approve &amp; Publish
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.secondaryAction}
+                        disabled={isModeratingProduct}
+                        onClick={() => void handleModerateProduct('reject')}
+                      >
+                        Reject with Reason
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className={styles.cardBox}>
+                    <h2 className={styles.cardBoxTitle}>Select a Product to Moderate</h2>
+                    <p className={styles.cardBoxDesc}>
+                      Choose a product from the queue to inspect its craft details, price, and
+                      stock, then approve or reject it with a recorded reason.
+                    </p>
+                  </div>
+                )}
+              </section>
+            </div>
+          ) : (
+            <div className={styles.layout}>
 
             {/* Artisan Sidebar */}
             <aside className={styles.sidebar}>
@@ -762,6 +1086,7 @@ export default function AdminConsolePage() {
               )}
             </section>
           </div>
+          )}
         </div>
       </main>
     </>
