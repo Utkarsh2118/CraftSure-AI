@@ -88,7 +88,7 @@ describe('Header component', () => {
       });
 
       const { unmount } = render(<Header />);
-      expect(screen.getByRole('link', { name: 'Admin' })).toHaveAttribute('href', '/admin');
+      expect(screen.getByRole('link', { name: 'Admin Console' })).toHaveAttribute('href', '/admin');
       expect(screen.queryByRole('link', { name: 'Sell with Us' })).not.toBeInTheDocument();
       expect(screen.queryByRole('link', { name: 'Artisan Studio' })).not.toBeInTheDocument();
       unmount();
