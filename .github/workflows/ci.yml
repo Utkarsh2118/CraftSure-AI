@@ -74,6 +74,7 @@ jobs:
           pip install -r apps/ai-service/requirements.txt
 
       - name: Run AI service tests
-        run: |
-          python apps/ai-service/test_ai_service.py
-          python -m pytest apps/ai-service/tests
+        working-directory: apps/ai-service
+        run: python -m pytest -v tests/test_ai_service.py
+        env:
+          HF_HUB_DISABLE_XET: '1'

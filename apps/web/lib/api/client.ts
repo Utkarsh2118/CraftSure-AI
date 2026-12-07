@@ -668,49 +668,17 @@ export const api = {
   },
 
   // ── AI Visual Search ────────────────────────────────────────────────────────
-  async visualSearch(sampleQuery?: string, categoryHint?: string): Promise<VisualSearchResponse> {
-    try {
-      const res = await fetch(`${API_BASE}/ai/visual-search`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sampleQuery, categoryHint }),
-      });
-      const json = (await res.json()) as ApiResponse<VisualSearchResponse>;
-      if (json.ok) return json.data;
-    } catch {
-      // Fallback
-    }
-
-    // Calibrated client fallback
-    if (sampleQuery === 'non_craft_synthetic' || categoryHint === 'unsupported') {
-      return {
-        status: 'unsupported_or_inconclusive',
-        calibratedConfidence: 0.24,
-        topMatches: [],
-        matchedProducts: [],
-        disclaimer:
-          'Visual similarity indicates stylistic match only. Authenticity requires artisan verification.',
-        rejectionReason: 'out_of_distribution',
-      };
-    }
-
-    return {
-      status: 'similarity_match',
-      calibratedConfidence: 0.89,
-      topMatches: [
-        {
-          craftDefinitionId: 'craft-lucknow-chikankari',
-          craftName: 'Lucknow Chikankari',
-          craftSlug: 'lucknow-chikankari',
-          primaryDistrictName: 'Lucknow',
-          detectedTechniques: ['Shadow Work (Bakhiya)', 'Murri', 'Jaali'],
-          visualSimilarityScore: 0.89,
-        },
-      ],
-      matchedProducts: PRODUCTS.filter((p) => p.craftType.includes('chikan')),
-      disclaimer:
-        'Visual similarity indicates stylistic match only. Authenticity requires artisan verification.',
-    };
+  async visualSearch(payload: {
+    imageBase64: string;
+    mimeType?: 'image/jpeg' | 'image/png' | 'image/webp' | undefined;
+    categoryHint?: string | undefined;
+    topK?: number | undefined;
+  }): Promise<VisualSearchResponse> {
+    return fetchAuthenticated<VisualSearchResponse>(`${API_BASE}/ai/visual-search`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
   },
 };
 
