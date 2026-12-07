@@ -1,13 +1,67 @@
 import { Router } from 'express';
 import type { Request, Response } from 'express';
+import { z } from 'zod';
+import { createHash, randomUUID } from 'crypto';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  ilike,
+  inArray,
+  isNull,
+  lte,
+  or,
+  sql,
+} from 'drizzle-orm';
 import type {
   ApiResponse,
   PaginatedResponse,
   Product,
-  CraftCategory,
+  ProductImage,
 } from '@craftsure/shared-types';
+import { requireAuth } from '../../middleware/authenticate';
+import { requireRole } from '../../middleware/requireRole';
+import { supabaseStorageClient, PRODUCT_IMAGES_BUCKET } from '../../lib/supabase';
+import {
+  db,
+  productsTable,
+  productImagesTable,
+  artisanProfilesTable,
+  districtsTable,
+  craftDefinitionsTable,
+  adminAuditLogsTable,
+} from '../../database';
 
 export const productsRouter: Router = Router();
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export const isValidUuid = (id: string): boolean => UUID_REGEX.test(id);
+
+const productQuerySchema = z.object({
+  district: z.string().trim().min(1).max(100).optional(),
+  category: z
+    .enum([
+      'textiles_handloom',
+      'metal_glass',
+      'woodwork',
+      'pottery_ceramics',
+      'natural_fibre',
+      'stone_inlay',
+      'leather_craft',
+      'other',
+    ])
+    .optional(),
+  craft: z.string().trim().min(1).max(100).optional(),
+  q: z.string().trim().max(200).optional(),
+  giCertifiedOnly: z.enum(['true', 'false']).optional(),
+  minPricePaise: z.coerce.number().int().nonnegative().optional(),
+  maxPricePaise: z.coerce.number().int().nonnegative().optional(),
+  sort: z.enum(['latest', 'price_asc', 'price_desc']).default('latest'),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(50).default(20),
+});
 
 // In-memory catalog of initial authentic demonstration products across UP districts
 export const DEMO_PRODUCTS: Product[] = [
@@ -205,25 +259,231 @@ export const DEMO_PRODUCTS: Product[] = [
   },
 ];
 
+export type DbProductJoinedRow = {
+  product: typeof productsTable.$inferSelect;
+  artisanShopName: string | null;
+  districtName: string | null;
+};
+
+export function mapDbRowToProduct(
+  row: DbProductJoinedRow,
+  imagesByProductId: Map<string, ProductImage[]>,
+): Product {
+  const p = row.product;
+  return {
+    id: p.id,
+    artisanId: p.artisanId ?? '',
+    artisanShopName:
+      row.artisanShopName ?? p.sourceOrganization ?? 'CraftSure Reference Catalogue',
+    craftDefinitionId: p.craftDefinitionId ?? undefined,
+    districtId: p.districtId ?? undefined,
+    title: p.title,
+    description: p.description,
+    category: p.category ?? undefined,
+    craftType: p.craftType,
+    techniques: p.techniques,
+    materials: p.materials,
+    fabric: p.fabric ?? undefined,
+    originCluster: p.originCluster ?? undefined,
+    originDistrict: p.originDistrict ?? row.districtName ?? undefined,
+    isGiCraftItem: p.isGiCraftItem,
+    sourceOrganization: p.sourceOrganization,
+    licenseType: p.licenseType,
+    attributionText: p.attributionText,
+    priceInPaise: p.priceInPaise,
+    stockCount: p.stockCount,
+    images: imagesByProductId.get(p.id) ?? [],
+    status: p.status,
+    tags: p.tags,
+    createdAt: p.createdAt.toISOString(),
+    updatedAt: p.updatedAt.toISOString(),
+  };
+}
+
+export async function fetchImagesForProducts(
+  productIds: string[],
+): Promise<Map<string, ProductImage[]>> {
+  const map = new Map<string, ProductImage[]>();
+  if (productIds.length === 0) return map;
+
+  const rows = await db
+    .select()
+    .from(productImagesTable)
+    .where(inArray(productImagesTable.productId, productIds))
+    .orderBy(asc(productImagesTable.displayOrder));
+
+  for (const img of rows) {
+    const existing = map.get(img.productId) ?? [];
+    existing.push({
+      id: img.id,
+      productId: img.productId,
+      url: img.url,
+      thumbnailUrl: img.thumbnailUrl,
+      altText: img.altText,
+      isPrimary: img.isPrimary,
+      displayOrder: img.displayOrder,
+      mediaRightsHolder: img.mediaRightsHolder ?? undefined,
+      licenseType: img.licenseType,
+      sha256Hash: img.sha256Hash ?? undefined,
+    });
+    map.set(img.productId, existing);
+  }
+  return map;
+}
+
 /**
  * GET /api/products
- * Multi-facet filtering by district, category, craft, technique, material, GI status, and price range.
+ * Multi-facet filtering by district, category, craft, text search, GI status, and price range.
+ * Reads strictly from PostgreSQL in normal runtime; falls back to DEMO_PRODUCTS only in test mode when DB is empty/offline.
  */
-productsRouter.get('/', (req: Request, res: Response) => {
-  const district = typeof req.query['district'] === 'string' ? req.query['district'] : undefined;
-  const category = req.query['category'] as CraftCategory | undefined;
-  const craft = typeof req.query['craft'] === 'string' ? req.query['craft'] : undefined;
-  const giCertifiedOnly = req.query['giCertifiedOnly'] === 'true';
-  const minPrice = parseInt(String(req.query['minPricePaise'] ?? '0'), 10) || 0;
-  const maxPrice = parseInt(String(req.query['maxPricePaise'] ?? '0'), 10) || 0;
-  const sort = req.query['sort'] as string | undefined;
+productsRouter.get('/', async (req: Request, res: Response) => {
+  const parsed = productQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    res.status(400).json({
+      ok: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'Invalid product query parameters.',
+        details: parsed.error.flatten().fieldErrors,
+      },
+    } satisfies ApiResponse<never>);
+    return;
+  }
 
-  const page = Math.max(1, parseInt(String(req.query['page'] ?? '1'), 10) || 1);
-  const pageSize = Math.min(
-    50,
-    Math.max(1, parseInt(String(req.query['pageSize'] ?? '20'), 10) || 20),
-  );
+  const {
+    district,
+    category,
+    craft,
+    q,
+    giCertifiedOnly,
+    minPricePaise,
+    maxPricePaise,
+    sort,
+    page,
+    pageSize,
+  } = parsed.data;
 
+  try {
+    const conditions = [
+      eq(productsTable.status, 'active'),
+      or(isNull(productsTable.artisanId), eq(artisanProfilesTable.approvalStatus, 'approved')),
+    ];
+
+    if (category) {
+      conditions.push(eq(productsTable.category, category));
+    }
+    if (district) {
+      conditions.push(
+        or(
+          ilike(districtsTable.slug, district),
+          ilike(productsTable.originDistrict, district),
+        ),
+      );
+    }
+    if (craft) {
+      const normalizedCraftUnderscore = craft.replace(/-/g, '_');
+      conditions.push(
+        or(
+          ilike(craftDefinitionsTable.slug, craft),
+          ilike(productsTable.craftType, craft),
+          ilike(productsTable.craftType, normalizedCraftUnderscore),
+        ),
+      );
+    }
+    if (q) {
+      const pattern = `%${q}%`;
+      conditions.push(or(ilike(productsTable.title, pattern), ilike(productsTable.description, pattern)));
+    }
+    if (giCertifiedOnly === 'true') {
+      conditions.push(eq(productsTable.isGiCraftItem, true));
+    }
+    if (minPricePaise !== undefined) {
+      conditions.push(gte(productsTable.priceInPaise, minPricePaise));
+    }
+    if (maxPricePaise !== undefined) {
+      conditions.push(lte(productsTable.priceInPaise, maxPricePaise));
+    }
+
+    const whereClause = and(...conditions);
+    const orderByClause =
+      sort === 'price_asc'
+        ? asc(productsTable.priceInPaise)
+        : sort === 'price_desc'
+          ? desc(productsTable.priceInPaise)
+          : desc(productsTable.createdAt);
+
+    const offset = (page - 1) * pageSize;
+
+    const countRows = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(productsTable)
+      .leftJoin(artisanProfilesTable, eq(productsTable.artisanId, artisanProfilesTable.id))
+      .leftJoin(districtsTable, eq(productsTable.districtId, districtsTable.id))
+      .leftJoin(craftDefinitionsTable, eq(productsTable.craftDefinitionId, craftDefinitionsTable.id))
+      .where(whereClause);
+
+    const total = countRows[0]?.count ?? 0;
+
+    if (total > 0) {
+      const rows = await db
+        .select({
+          product: productsTable,
+          artisanShopName: artisanProfilesTable.shopName,
+          districtName: districtsTable.name,
+        })
+        .from(productsTable)
+        .leftJoin(artisanProfilesTable, eq(productsTable.artisanId, artisanProfilesTable.id))
+        .leftJoin(districtsTable, eq(productsTable.districtId, districtsTable.id))
+        .leftJoin(craftDefinitionsTable, eq(productsTable.craftDefinitionId, craftDefinitionsTable.id))
+        .where(whereClause)
+        .orderBy(orderByClause)
+        .limit(pageSize)
+        .offset(offset);
+
+      const imagesMap = await fetchImagesForProducts(rows.map((r) => r.product.id));
+      const items = rows.map((r) => mapDbRowToProduct(r, imagesMap));
+
+      res.json({
+        ok: true,
+        data: {
+          items,
+          total,
+          page,
+          pageSize,
+          hasNextPage: offset + pageSize < total,
+        },
+      } satisfies ApiResponse<PaginatedResponse<Product>>);
+      return;
+    }
+
+    if (process.env['NODE_ENV'] !== 'test') {
+      res.json({
+        ok: true,
+        data: {
+          items: [],
+          total: 0,
+          page,
+          pageSize,
+          hasNextPage: false,
+        },
+      } satisfies ApiResponse<PaginatedResponse<Product>>);
+      return;
+    }
+  } catch (dbErr) {
+    console.warn('[Products DB Query Warning]', (dbErr as Error).message);
+    if (process.env['NODE_ENV'] !== 'test') {
+      res.status(500).json({
+        ok: false,
+        error: {
+          code: 'DATABASE_ERROR',
+          message: 'Failed to load products from the database.',
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+  }
+
+  // Test-only in-memory fallback when database is empty or offline
   let items = DEMO_PRODUCTS.filter((p) => p.status === 'active');
 
   if (district) {
@@ -233,11 +493,9 @@ productsRouter.get('/', (req: Request, res: Response) => {
         p.districtId === `dist-${district.toLowerCase()}`,
     );
   }
-
   if (category) {
     items = items.filter((p) => p.category === category);
   }
-
   if (craft) {
     items = items.filter(
       (p) =>
@@ -245,26 +503,29 @@ productsRouter.get('/', (req: Request, res: Response) => {
         p.craftDefinitionId?.includes(craft.toLowerCase()),
     );
   }
-
-  if (giCertifiedOnly) {
+  if (q) {
+    const queryLower = q.toLowerCase();
+    items = items.filter(
+      (p) =>
+        p.title.toLowerCase().includes(queryLower) ||
+        p.description.toLowerCase().includes(queryLower),
+    );
+  }
+  if (giCertifiedOnly === 'true') {
     items = items.filter((p) => p.isGiCraftItem);
   }
-
-  if (minPrice > 0) {
-    items = items.filter((p) => p.priceInPaise >= minPrice);
+  if (minPricePaise !== undefined) {
+    items = items.filter((p) => p.priceInPaise >= minPricePaise);
+  }
+  if (maxPricePaise !== undefined) {
+    items = items.filter((p) => p.priceInPaise <= maxPricePaise);
   }
 
-  if (maxPrice > 0) {
-    items = items.filter((p) => p.priceInPaise <= maxPrice);
-  }
-
-  // Sort
   if (sort === 'price_asc') {
     items.sort((a, b) => a.priceInPaise - b.priceInPaise);
   } else if (sort === 'price_desc') {
     items.sort((a, b) => b.priceInPaise - a.priceInPaise);
   } else {
-    // Default 'latest'
     items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 
@@ -272,7 +533,7 @@ productsRouter.get('/', (req: Request, res: Response) => {
   const startIndex = (page - 1) * pageSize;
   const paginatedItems = items.slice(startIndex, startIndex + pageSize);
 
-  const responseBody: ApiResponse<PaginatedResponse<Product>> = {
+  res.json({
     ok: true,
     data: {
       items: paginatedItems,
@@ -281,35 +542,1227 @@ productsRouter.get('/', (req: Request, res: Response) => {
       pageSize,
       hasNextPage: startIndex + pageSize < total,
     },
-  };
+  } satisfies ApiResponse<PaginatedResponse<Product>>);
+});
 
-  res.json(responseBody);
+const craftCategoryValues = [
+  'textiles_handloom',
+  'metal_glass',
+  'woodwork',
+  'pottery_ceramics',
+  'natural_fibre',
+  'stone_inlay',
+  'leather_craft',
+  'other',
+] as const;
+
+const artisanProductCreateSchema = z.object({
+  title: z.string().trim().min(3, 'Title must be at least 3 characters.').max(200),
+  description: z.string().trim().min(10, 'Description must be at least 10 characters.').max(4000),
+  category: z.enum(craftCategoryValues),
+  craftDefinitionId: z.string().uuid().optional(),
+  craftSlug: z.string().trim().min(1).max(100).optional(),
+  craftType: z.string().trim().min(2).max(100).optional(),
+  districtId: z.string().uuid().optional(),
+  districtSlug: z.string().trim().min(1).max(100).optional(),
+  techniques: z.array(z.string().trim().min(1).max(100)).max(20).default([]),
+  materials: z.array(z.string().trim().min(1).max(100)).max(20).default([]),
+  fabric: z.string().trim().max(120).optional(),
+  originCluster: z.string().trim().max(120).optional(),
+  priceInPaise: z.number().int().min(100, 'Price must be at least ₹1 (100 paise).').max(100_000_000),
+  stockCount: z.number().int().min(0, 'Stock count cannot be negative.').max(100_000),
+  tags: z.array(z.string().trim().min(1).max(50)).max(20).default([]),
+});
+
+const artisanProductUpdateSchema = artisanProductCreateSchema.partial().refine(
+  (data) => Object.keys(data).length > 0,
+  { message: 'At least one field must be provided for update.' },
+);
+
+async function resolveApprovedArtisan(userId: string) {
+  const rows = await db
+    .select()
+    .from(artisanProfilesTable)
+    .where(eq(artisanProfilesTable.userId, userId));
+  const profile = rows[0];
+  if (!profile || profile.approvalStatus !== 'approved') {
+    return null;
+  }
+  return profile;
+}
+
+async function resolveCraftDefinition(craftDefinitionId?: string, craftSlug?: string) {
+  if (craftDefinitionId) {
+    const [row] = await db
+      .select()
+      .from(craftDefinitionsTable)
+      .where(eq(craftDefinitionsTable.id, craftDefinitionId));
+    return row ?? null;
+  }
+  if (craftSlug) {
+    const [row] = await db
+      .select()
+      .from(craftDefinitionsTable)
+      .where(eq(craftDefinitionsTable.slug, craftSlug));
+    return row ?? null;
+  }
+  return null;
+}
+
+async function resolveDistrict(districtId?: string, districtSlug?: string) {
+  if (districtId) {
+    const [row] = await db
+      .select()
+      .from(districtsTable)
+      .where(eq(districtsTable.id, districtId));
+    return row ?? null;
+  }
+  if (districtSlug) {
+    const [row] = await db
+      .select()
+      .from(districtsTable)
+      .where(eq(districtsTable.slug, districtSlug));
+    return row ?? null;
+  }
+  return null;
+}
+
+export async function fetchLatestProductModerationNotes(
+  productIds: string[],
+): Promise<Map<string, { action: string; reason: string | null; timestamp: string }>> {
+  const notesMap = new Map<string, { action: string; reason: string | null; timestamp: string }>();
+  if (productIds.length === 0) return notesMap;
+
+  const logs = await db
+    .select()
+    .from(adminAuditLogsTable)
+    .where(
+      and(
+        eq(adminAuditLogsTable.targetEntity, 'product'),
+        inArray(adminAuditLogsTable.targetId, productIds),
+      ),
+    )
+    .orderBy(desc(adminAuditLogsTable.createdAt));
+
+  for (const log of logs) {
+    if (!notesMap.has(log.targetId)) {
+      let parsedState: { reason?: string | null } = {};
+      if (typeof log.newState === 'string') {
+        try {
+          parsedState = JSON.parse(log.newState) as { reason?: string | null };
+        } catch {
+          parsedState = {};
+        }
+      }
+      notesMap.set(log.targetId, {
+        action: log.action,
+        reason: typeof parsedState.reason === 'string' ? parsedState.reason : null,
+        timestamp: log.createdAt.toISOString(),
+      });
+    }
+  }
+  return notesMap;
+}
+
+/**
+ * GET /api/products/mine
+ * Lists all products owned by the authenticated approved artisan (including draft/pending/rejected).
+ */
+productsRouter.get(
+  '/mine',
+  requireAuth,
+  requireRole('artisan'),
+  async (req: Request, res: Response) => {
+    const authUser = req.user;
+    if (!authUser) {
+      res.status(401).json({
+        ok: false,
+        error: { code: 'UNAUTHORIZED', message: 'Authentication required.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    try {
+      const artisanProfile = await resolveApprovedArtisan(authUser.id);
+      if (!artisanProfile) {
+        res.status(403).json({
+          ok: false,
+          error: {
+            code: 'FORBIDDEN',
+            message: 'An approved artisan workshop profile is required to manage products.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const rows = await db
+        .select({
+          product: productsTable,
+          artisanShopName: artisanProfilesTable.shopName,
+          districtName: districtsTable.name,
+        })
+        .from(productsTable)
+        .leftJoin(artisanProfilesTable, eq(productsTable.artisanId, artisanProfilesTable.id))
+        .leftJoin(districtsTable, eq(productsTable.districtId, districtsTable.id))
+        .where(eq(productsTable.artisanId, artisanProfile.id))
+        .orderBy(desc(productsTable.updatedAt));
+
+      const productIds = rows.map((r) => r.product.id);
+      const [imagesMap, notesMap] = await Promise.all([
+        fetchImagesForProducts(productIds),
+        fetchLatestProductModerationNotes(productIds),
+      ]);
+
+      const items = rows.map((r) => {
+        const mapped = mapDbRowToProduct(r, imagesMap);
+        const note = notesMap.get(r.product.id);
+        return {
+          ...mapped,
+          moderationNote: note?.reason ?? null,
+          lastModerationAction: note?.action ?? null,
+          lastModeratedAt: note?.timestamp ?? null,
+        };
+      });
+
+      res.json({
+        ok: true,
+        data: items,
+      });
+    } catch (err) {
+      console.error('[Artisan Products List Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to load your artisan products.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+/**
+ * POST /api/products
+ * Creates a new product for the authenticated approved artisan.
+ * Always enters 'draft' (pending admin moderation) and never publishes automatically.
+ */
+productsRouter.post(
+  '/',
+  requireAuth,
+  requireRole('artisan'),
+  async (req: Request, res: Response) => {
+    const authUser = req.user;
+    if (!authUser) {
+      res.status(401).json({
+        ok: false,
+        error: { code: 'UNAUTHORIZED', message: 'Authentication required.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const parsed = artisanProductCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid product payload.',
+          details: parsed.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    try {
+      const artisanProfile = await resolveApprovedArtisan(authUser.id);
+      if (!artisanProfile) {
+        res.status(403).json({
+          ok: false,
+          error: {
+            code: 'FORBIDDEN',
+            message: 'An approved artisan workshop profile is required to create products.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const data = parsed.data;
+      const [resolvedCraft, resolvedDistrict] = await Promise.all([
+        resolveCraftDefinition(data.craftDefinitionId, data.craftSlug),
+        resolveDistrict(data.districtId, data.districtSlug),
+      ]);
+
+      if ((data.craftDefinitionId || data.craftSlug) && !resolvedCraft) {
+        res.status(400).json({
+          ok: false,
+          error: { code: 'INVALID_CRAFT', message: 'Selected craft definition was not found.' },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+      if ((data.districtId || data.districtSlug) && !resolvedDistrict) {
+        res.status(400).json({
+          ok: false,
+          error: { code: 'INVALID_DISTRICT', message: 'Selected district was not found.' },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const effectiveCraftType = data.craftType ?? resolvedCraft?.slug ?? data.category;
+      const effectiveDistrictId = resolvedDistrict?.id ?? artisanProfile.districtId ?? null;
+      const effectiveOriginDistrict = resolvedDistrict?.name ?? artisanProfile.locationCity;
+      const isGiEligible =
+        artisanProfile.giAuthorizationStatus === 'gi_authorized_user' &&
+        Boolean(resolvedCraft?.giRegistered);
+
+      const newId = randomUUID();
+      const [inserted] = await db
+        .insert(productsTable)
+        .values({
+          id: newId,
+          artisanId: artisanProfile.id,
+          craftDefinitionId: resolvedCraft?.id ?? null,
+          districtId: effectiveDistrictId,
+          title: data.title,
+          description: data.description,
+          category: data.category,
+          craftType: effectiveCraftType,
+          techniques: data.techniques,
+          materials: data.materials,
+          fabric: data.fabric ?? null,
+          originCluster: data.originCluster ?? artisanProfile.clusterOrVillage ?? null,
+          originDistrict: effectiveOriginDistrict,
+          isGiCraftItem: isGiEligible,
+          sourceOrganization: artisanProfile.shopName,
+          licenseType: 'artisan_commercial',
+          attributionText: `Crafted by ${artisanProfile.shopName}`,
+          priceInPaise: data.priceInPaise,
+          stockCount: data.stockCount,
+          status: 'draft',
+          tags: data.tags,
+        })
+        .returning();
+
+      if (!inserted) {
+        throw new Error('Insert returned no row.');
+      }
+
+      const product = mapDbRowToProduct(
+        {
+          product: inserted,
+          artisanShopName: artisanProfile.shopName,
+          districtName: resolvedDistrict?.name ?? null,
+        },
+        new Map(),
+      );
+
+      res.status(201).json({
+        ok: true,
+        data: product,
+      } satisfies ApiResponse<Product>);
+    } catch (err) {
+      console.error('[Artisan Product Create Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to create product in database.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+/**
+ * PATCH /api/products/:id
+ * Updates an artisan's own product. Enforces strict server-side ownership.
+ * Material edits reset status to 'draft' for admin moderation.
+ */
+productsRouter.patch(
+  '/:id',
+  requireAuth,
+  requireRole('artisan'),
+  async (req: Request, res: Response) => {
+    const authUser = req.user;
+    if (!authUser) {
+      res.status(401).json({
+        ok: false,
+        error: { code: 'UNAUTHORIZED', message: 'Authentication required.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
+    if (!isValidUuid(id)) {
+      res.status(400).json({
+        ok: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Invalid product ID.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const parsed = artisanProductUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid product update payload.',
+          details: parsed.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    try {
+      const artisanProfile = await resolveApprovedArtisan(authUser.id);
+      if (!artisanProfile) {
+        res.status(403).json({
+          ok: false,
+          error: {
+            code: 'FORBIDDEN',
+            message: 'An approved artisan workshop profile is required to update products.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const existingRows = await db
+        .select()
+        .from(productsTable)
+        .where(eq(productsTable.id, id));
+      const existing = existingRows[0];
+
+      if (!existing) {
+        res.status(404).json({
+          ok: false,
+          error: { code: 'PRODUCT_NOT_FOUND', message: `Product with id "${id}" was not found.` },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      if (!existing.artisanId || existing.artisanId !== artisanProfile.id) {
+        res.status(403).json({
+          ok: false,
+          error: {
+            code: 'FORBIDDEN',
+            message: 'You do not have permission to modify another artisan’s product.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const data = parsed.data;
+      const [resolvedCraft, resolvedDistrict] = await Promise.all([
+        data.craftDefinitionId || data.craftSlug
+          ? resolveCraftDefinition(data.craftDefinitionId, data.craftSlug)
+          : Promise.resolve(null),
+        data.districtId || data.districtSlug
+          ? resolveDistrict(data.districtId, data.districtSlug)
+          : Promise.resolve(null),
+      ]);
+
+      if ((data.craftDefinitionId || data.craftSlug) && !resolvedCraft) {
+        res.status(400).json({
+          ok: false,
+          error: { code: 'INVALID_CRAFT', message: 'Selected craft definition was not found.' },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+      if ((data.districtId || data.districtSlug) && !resolvedDistrict) {
+        res.status(400).json({
+          ok: false,
+          error: { code: 'INVALID_DISTRICT', message: 'Selected district was not found.' },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const isMaterialEdit =
+        data.title !== undefined ||
+        data.description !== undefined ||
+        data.category !== undefined ||
+        data.craftDefinitionId !== undefined ||
+        data.craftSlug !== undefined ||
+        data.craftType !== undefined ||
+        data.districtId !== undefined ||
+        data.districtSlug !== undefined ||
+        data.techniques !== undefined ||
+        data.materials !== undefined ||
+        data.fabric !== undefined ||
+        data.originCluster !== undefined ||
+        data.priceInPaise !== undefined ||
+        data.tags !== undefined;
+
+      const nextStockCount = data.stockCount ?? existing.stockCount;
+      let nextStatus = existing.status;
+      if (isMaterialEdit) {
+        nextStatus = 'draft';
+      } else if (existing.status === 'active' || existing.status === 'out_of_stock') {
+        nextStatus = nextStockCount > 0 ? 'active' : 'out_of_stock';
+      }
+
+      const effectiveCraftId = resolvedCraft ? resolvedCraft.id : existing.craftDefinitionId;
+      let effectiveGi = existing.isGiCraftItem;
+      if (resolvedCraft) {
+        effectiveGi =
+          artisanProfile.giAuthorizationStatus === 'gi_authorized_user' &&
+          resolvedCraft.giRegistered;
+      }
+
+      const [updated] = await db
+        .update(productsTable)
+        .set({
+          title: data.title ?? existing.title,
+          description: data.description ?? existing.description,
+          category: data.category ?? existing.category,
+          craftDefinitionId: effectiveCraftId,
+          craftType: data.craftType ?? resolvedCraft?.slug ?? existing.craftType,
+          districtId: resolvedDistrict ? resolvedDistrict.id : existing.districtId,
+          originDistrict: resolvedDistrict ? resolvedDistrict.name : existing.originDistrict,
+          techniques: data.techniques ?? existing.techniques,
+          materials: data.materials ?? existing.materials,
+          fabric: data.fabric !== undefined ? data.fabric : existing.fabric,
+          originCluster:
+            data.originCluster !== undefined ? data.originCluster : existing.originCluster,
+          priceInPaise: data.priceInPaise ?? existing.priceInPaise,
+          stockCount: nextStockCount,
+          tags: data.tags ?? existing.tags,
+          isGiCraftItem: effectiveGi,
+          status: nextStatus,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(productsTable.id, id), eq(productsTable.artisanId, artisanProfile.id)))
+        .returning();
+
+      if (!updated) {
+        throw new Error('Product update returned no row.');
+      }
+
+      const imagesMap = await fetchImagesForProducts([updated.id]);
+      const product = mapDbRowToProduct(
+        {
+          product: updated,
+          artisanShopName: artisanProfile.shopName,
+          districtName: resolvedDistrict?.name ?? updated.originDistrict ?? null,
+        },
+        imagesMap,
+      );
+
+      res.json({
+        ok: true,
+        data: product,
+      } satisfies ApiResponse<Product>);
+    } catch (err) {
+      console.error('[Artisan Product Update Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to update product in database.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_IMAGES_PER_PRODUCT = 6;
+
+const uploadProductImageSchema = z.object({
+  fileName: z.string().trim().min(1).max(160).optional(),
+  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+  dataBase64: z.string().min(16, 'Image payload is required.'),
+  altText: z.string().trim().max(250).default(''),
+  isPrimary: z.boolean().optional(),
+  replaceImageId: z.string().uuid().optional(),
+});
+
+const reorderImagesSchema = z.object({
+  imageIds: z.array(z.string().uuid()).min(1).max(MAX_IMAGES_PER_PRODUCT),
+  primaryImageId: z.string().uuid().optional(),
+});
+
+function detectImageMimeFromBuffer(buf: Buffer): 'image/jpeg' | 'image/png' | 'image/webp' | null {
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+function getExtensionForMime(mime: 'image/jpeg' | 'image/png' | 'image/webp'): string {
+  switch (mime) {
+    case 'image/png':
+      return 'png';
+    case 'image/webp':
+      return 'webp';
+    case 'image/jpeg':
+    default:
+      return 'jpg';
+  }
+}
+
+function extractStoragePathFromPublicUrl(url: string): string | null {
+  const marker = `/storage/v1/object/public/${PRODUCT_IMAGES_BUCKET}/`;
+  const idx = url.indexOf(marker);
+  if (idx === -1) return null;
+  return decodeURIComponent(url.slice(idx + marker.length));
+}
+
+function mapDbImageRow(img: typeof productImagesTable.$inferSelect): ProductImage {
+  return {
+    id: img.id,
+    productId: img.productId,
+    url: img.url,
+    thumbnailUrl: img.thumbnailUrl,
+    altText: img.altText,
+    isPrimary: img.isPrimary,
+    displayOrder: img.displayOrder,
+    mediaRightsHolder: img.mediaRightsHolder ?? undefined,
+    licenseType: img.licenseType,
+    sha256Hash: img.sha256Hash ?? undefined,
+  };
+}
+
+/**
+ * GET /api/products/:id/images
+ * Lists ordered images for a product (public if active, or owner artisan / admin for any status).
+ */
+productsRouter.get('/:id/images', async (req: Request, res: Response) => {
+  const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
+  if (!isValidUuid(id)) {
+    res.status(400).json({
+      ok: false,
+      error: { code: 'VALIDATION_ERROR', message: 'Invalid product ID.' },
+    } satisfies ApiResponse<never>);
+    return;
+  }
+
+  try {
+    const [product] = await db.select().from(productsTable).where(eq(productsTable.id, id));
+    if (!product) {
+      res.status(404).json({
+        ok: false,
+        error: { code: 'PRODUCT_NOT_FOUND', message: `Product with id "${id}" was not found.` },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    if (product.status !== 'active') {
+      const user = req.user;
+      const isAdmin = user?.role === 'store_admin' || user?.role === 'platform_admin';
+      let isOwner = false;
+      if (user && user.role === 'artisan' && product.artisanId) {
+        const artisan = await resolveApprovedArtisan(user.id);
+        isOwner = Boolean(artisan && artisan.id === product.artisanId);
+      }
+      if (!isAdmin && !isOwner) {
+        res.status(404).json({
+          ok: false,
+          error: { code: 'PRODUCT_NOT_FOUND', message: `Product with id "${id}" was not found.` },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+    }
+
+    const rows = await db
+      .select()
+      .from(productImagesTable)
+      .where(eq(productImagesTable.productId, id))
+      .orderBy(asc(productImagesTable.displayOrder));
+
+    res.json({
+      ok: true,
+      data: rows.map(mapDbImageRow),
+    } satisfies ApiResponse<ProductImage[]>);
+  } catch (err) {
+    console.error('[Product Images List Error]', (err as Error).message);
+    res.status(500).json({
+      ok: false,
+      error: { code: 'DATABASE_ERROR', message: 'Failed to load product images.' },
+    } satisfies ApiResponse<never>);
+  }
 });
 
 /**
- * GET /api/products/:id
- * Retrieves product details with provenance, materials, techniques, and GI badge status.
+ * POST /api/products/:id/images
+ * Uploads or replaces a validated product image in Supabase Storage and stores metadata in product_images.
+ * Protected: requires authenticated approved artisan who owns the product.
  */
-productsRouter.get('/:id', (req: Request, res: Response) => {
-  const { id } = req.params;
-  const product = DEMO_PRODUCTS.find((p) => p.id === id);
+productsRouter.post(
+  '/:id/images',
+  requireAuth,
+  requireRole('artisan'),
+  async (req: Request, res: Response) => {
+    const authUser = req.user;
+    if (!authUser) {
+      res.status(401).json({
+        ok: false,
+        error: { code: 'UNAUTHORIZED', message: 'Authentication required.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
 
+    const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
+    if (!isValidUuid(id)) {
+      res.status(400).json({
+        ok: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Invalid product ID.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const parsed = uploadProductImageSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid image upload payload.',
+          details: parsed.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const { mimeType, dataBase64, altText, isPrimary, replaceImageId } = parsed.data;
+    if (!ALLOWED_IMAGE_MIME_TYPES.has(mimeType)) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'UNSUPPORTED_MEDIA_TYPE',
+          message: 'Only JPEG, PNG, and WebP images are permitted.',
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const rawBase64 = dataBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+    const buffer = Buffer.from(rawBase64, 'base64');
+    if (buffer.length === 0 || buffer.length > MAX_IMAGE_BYTES) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'FILE_TOO_LARGE',
+          message: 'Image size must be between 1 byte and 5 MB.',
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const detectedMime = detectImageMimeFromBuffer(buffer);
+    if (!detectedMime || detectedMime !== mimeType) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'INVALID_IMAGE_CONTENT',
+          message: 'File content does not match the declared JPEG, PNG, or WebP image format.',
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    if (!supabaseStorageClient) {
+      res.status(503).json({
+        ok: false,
+        error: {
+          code: 'STORAGE_UNAVAILABLE',
+          message: 'Product image storage is not configured on the server.',
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    try {
+      const artisanProfile = await resolveApprovedArtisan(authUser.id);
+      if (!artisanProfile) {
+        res.status(403).json({
+          ok: false,
+          error: {
+            code: 'FORBIDDEN',
+            message: 'An approved artisan workshop profile is required to upload product images.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const [existingProduct] = await db
+        .select()
+        .from(productsTable)
+        .where(eq(productsTable.id, id));
+      if (!existingProduct) {
+        res.status(404).json({
+          ok: false,
+          error: { code: 'PRODUCT_NOT_FOUND', message: `Product with id "${id}" was not found.` },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      if (!existingProduct.artisanId || existingProduct.artisanId !== artisanProfile.id) {
+        res.status(403).json({
+          ok: false,
+          error: {
+            code: 'FORBIDDEN',
+            message: 'You do not have permission to upload images for another artisan’s product.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const existingImages = await db
+        .select()
+        .from(productImagesTable)
+        .where(eq(productImagesTable.productId, id))
+        .orderBy(asc(productImagesTable.displayOrder));
+
+      let replacingRow: typeof productImagesTable.$inferSelect | undefined;
+      if (replaceImageId) {
+        replacingRow = existingImages.find((img) => img.id === replaceImageId);
+        if (!replacingRow) {
+          res.status(404).json({
+            ok: false,
+            error: {
+              code: 'IMAGE_NOT_FOUND',
+              message: `Image with id "${replaceImageId}" was not found for this product.`,
+            },
+          } satisfies ApiResponse<never>);
+          return;
+        }
+      } else if (existingImages.length >= MAX_IMAGES_PER_PRODUCT) {
+        res.status(400).json({
+          ok: false,
+          error: {
+            code: 'IMAGE_LIMIT_EXCEEDED',
+            message: `A product can have at most ${MAX_IMAGES_PER_PRODUCT} images.`,
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const imageId = replacingRow?.id ?? randomUUID();
+      const ext = getExtensionForMime(detectedMime);
+      const storagePath = `${artisanProfile.id}/${id}/${imageId}.${ext}`;
+      const sha256Hash = createHash('sha256').update(buffer).digest('hex');
+
+      const { error: uploadError } = await supabaseStorageClient.storage
+        .from(PRODUCT_IMAGES_BUCKET)
+        .upload(storagePath, buffer, {
+          contentType: detectedMime,
+          upsert: Boolean(replacingRow),
+        });
+
+      if (uploadError) {
+        res.status(502).json({
+          ok: false,
+          error: {
+            code: 'STORAGE_UPLOAD_FAILED',
+            message: `Image upload failed: ${uploadError.message}`,
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const { data: publicUrlData } = supabaseStorageClient.storage
+        .from(PRODUCT_IMAGES_BUCKET)
+        .getPublicUrl(storagePath);
+
+      const publicUrl = publicUrlData.publicUrl;
+      const shouldBePrimary = isPrimary ?? (replacingRow ? replacingRow.isPrimary : existingImages.length === 0);
+
+      let savedRow: typeof productImagesTable.$inferSelect | undefined;
+      try {
+        savedRow = await db.transaction(async (tx) => {
+          if (shouldBePrimary) {
+            await tx
+              .update(productImagesTable)
+              .set({ isPrimary: false })
+              .where(eq(productImagesTable.productId, id));
+          }
+
+          if (replacingRow) {
+            const [updated] = await tx
+              .update(productImagesTable)
+              .set({
+                url: publicUrl,
+                altText: altText || replacingRow.altText,
+                isPrimary: shouldBePrimary,
+                mediaRightsHolder: artisanProfile.shopName,
+                licenseType: 'artisan_uploaded',
+                sha256Hash,
+                fileSizeBytes: buffer.length,
+              })
+              .where(
+                and(
+                  eq(productImagesTable.id, replacingRow.id),
+                  eq(productImagesTable.productId, id),
+                ),
+              )
+              .returning();
+            return updated;
+          }
+
+          const nextOrder =
+            existingImages.length > 0
+              ? Math.max(...existingImages.map((img) => img.displayOrder)) + 1
+              : 0;
+
+          const [inserted] = await tx
+            .insert(productImagesTable)
+            .values({
+              id: imageId,
+              productId: id,
+              url: publicUrl,
+              thumbnailUrl: null,
+              altText: altText || existingProduct.title,
+              isPrimary: shouldBePrimary,
+              displayOrder: nextOrder,
+              mediaRightsHolder: artisanProfile.shopName,
+              licenseType: 'artisan_uploaded',
+              sha256Hash,
+              fileSizeBytes: buffer.length,
+            })
+            .returning();
+          return inserted;
+        });
+      } catch (txErr) {
+        if (!replacingRow) {
+          await supabaseStorageClient.storage
+            .from(PRODUCT_IMAGES_BUCKET)
+            .remove([storagePath])
+            .catch(() => undefined);
+        }
+        throw txErr;
+      }
+
+      if (replacingRow) {
+        const oldPath = extractStoragePathFromPublicUrl(replacingRow.url);
+        if (oldPath && oldPath !== storagePath) {
+          await supabaseStorageClient.storage
+            .from(PRODUCT_IMAGES_BUCKET)
+            .remove([oldPath])
+            .catch(() => undefined);
+        }
+      }
+
+      if (!savedRow) {
+        throw new Error('Failed to save product image metadata.');
+      }
+
+      res.status(replacingRow ? 200 : 201).json({
+        ok: true,
+        data: mapDbImageRow(savedRow),
+      } satisfies ApiResponse<ProductImage>);
+    } catch (err) {
+      console.error('[Product Image Upload Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to upload product image.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+/**
+ * PATCH /api/products/:id/images/reorder
+ * Updates image displayOrder and optional primary image for an artisan's own product.
+ */
+productsRouter.patch(
+  '/:id/images/reorder',
+  requireAuth,
+  requireRole('artisan'),
+  async (req: Request, res: Response) => {
+    const authUser = req.user;
+    if (!authUser) {
+      res.status(401).json({
+        ok: false,
+        error: { code: 'UNAUTHORIZED', message: 'Authentication required.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
+    if (!isValidUuid(id)) {
+      res.status(400).json({
+        ok: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Invalid product ID.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const parsed = reorderImagesSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid image reorder payload.',
+          details: parsed.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    try {
+      const artisanProfile = await resolveApprovedArtisan(authUser.id);
+      if (!artisanProfile) {
+        res.status(403).json({
+          ok: false,
+          error: { code: 'FORBIDDEN', message: 'Approved artisan profile required.' },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const [existingProduct] = await db
+        .select()
+        .from(productsTable)
+        .where(eq(productsTable.id, id));
+      if (!existingProduct) {
+        res.status(404).json({
+          ok: false,
+          error: { code: 'PRODUCT_NOT_FOUND', message: `Product with id "${id}" was not found.` },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      if (!existingProduct.artisanId || existingProduct.artisanId !== artisanProfile.id) {
+        res.status(403).json({
+          ok: false,
+          error: { code: 'FORBIDDEN', message: 'You do not own this product.' },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const { imageIds, primaryImageId } = parsed.data;
+      await db.transaction(async (tx) => {
+        if (primaryImageId) {
+          await tx
+            .update(productImagesTable)
+            .set({ isPrimary: false })
+            .where(eq(productImagesTable.productId, id));
+        }
+
+        for (let idx = 0; idx < imageIds.length; idx += 1) {
+          const imgId = imageIds[idx]!;
+          await tx
+            .update(productImagesTable)
+            .set({
+              displayOrder: idx,
+              ...(primaryImageId ? { isPrimary: imgId === primaryImageId } : {}),
+            })
+            .where(and(eq(productImagesTable.id, imgId), eq(productImagesTable.productId, id)));
+        }
+      });
+
+      const updatedRows = await db
+        .select()
+        .from(productImagesTable)
+        .where(eq(productImagesTable.productId, id))
+        .orderBy(asc(productImagesTable.displayOrder));
+
+      res.json({
+        ok: true,
+        data: updatedRows.map(mapDbImageRow),
+      } satisfies ApiResponse<ProductImage[]>);
+    } catch (err) {
+      console.error('[Product Image Reorder Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to reorder product images.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+/**
+ * DELETE /api/products/:id/images/:imageId
+ * Deletes an image from product_images and removes its object from Supabase Storage.
+ */
+productsRouter.delete(
+  '/:id/images/:imageId',
+  requireAuth,
+  requireRole('artisan'),
+  async (req: Request, res: Response) => {
+    const authUser = req.user;
+    if (!authUser) {
+      res.status(401).json({
+        ok: false,
+        error: { code: 'UNAUTHORIZED', message: 'Authentication required.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
+    const imageId = typeof req.params['imageId'] === 'string' ? req.params['imageId'] : '';
+    if (!isValidUuid(id) || !isValidUuid(imageId)) {
+      res.status(400).json({
+        ok: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Invalid product or image ID.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    try {
+      const artisanProfile = await resolveApprovedArtisan(authUser.id);
+      if (!artisanProfile) {
+        res.status(403).json({
+          ok: false,
+          error: { code: 'FORBIDDEN', message: 'Approved artisan profile required.' },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const [existingProduct] = await db
+        .select()
+        .from(productsTable)
+        .where(eq(productsTable.id, id));
+      if (!existingProduct) {
+        res.status(404).json({
+          ok: false,
+          error: { code: 'PRODUCT_NOT_FOUND', message: `Product with id "${id}" was not found.` },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      if (!existingProduct.artisanId || existingProduct.artisanId !== artisanProfile.id) {
+        res.status(403).json({
+          ok: false,
+          error: { code: 'FORBIDDEN', message: 'You do not own this product.' },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const [deleted] = await db
+        .delete(productImagesTable)
+        .where(and(eq(productImagesTable.id, imageId), eq(productImagesTable.productId, id)))
+        .returning();
+
+      if (!deleted) {
+        res.status(404).json({
+          ok: false,
+          error: { code: 'IMAGE_NOT_FOUND', message: `Image with id "${imageId}" was not found.` },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      if (deleted.isPrimary) {
+        const remaining = await db
+          .select()
+          .from(productImagesTable)
+          .where(eq(productImagesTable.productId, id))
+          .orderBy(asc(productImagesTable.displayOrder));
+        const nextPrimary = remaining[0];
+        if (nextPrimary) {
+          await db
+            .update(productImagesTable)
+            .set({ isPrimary: true })
+            .where(eq(productImagesTable.id, nextPrimary.id));
+        }
+      }
+
+      const storagePath = extractStoragePathFromPublicUrl(deleted.url);
+      if (storagePath && supabaseStorageClient) {
+        await supabaseStorageClient.storage.from(PRODUCT_IMAGES_BUCKET).remove([storagePath]);
+      }
+
+      res.json({
+        ok: true,
+        data: { deletedImageId: imageId },
+      });
+    } catch (err) {
+      console.error('[Product Image Delete Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to delete product image.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+/**
+ * GET /api/products/:id
+ * Retrieves a single published/approved product with images and provenance from PostgreSQL.
+ */
+productsRouter.get('/:id', async (req: Request, res: Response) => {
+  const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
+
+  try {
+    if (isValidUuid(id)) {
+      const rows = await db
+        .select({
+          product: productsTable,
+          artisanShopName: artisanProfilesTable.shopName,
+          districtName: districtsTable.name,
+        })
+        .from(productsTable)
+        .leftJoin(artisanProfilesTable, eq(productsTable.artisanId, artisanProfilesTable.id))
+        .leftJoin(districtsTable, eq(productsTable.districtId, districtsTable.id))
+        .where(
+          and(
+            eq(productsTable.id, id),
+            eq(productsTable.status, 'active'),
+            or(isNull(productsTable.artisanId), eq(artisanProfilesTable.approvalStatus, 'approved')),
+          ),
+        );
+
+      const match = rows[0];
+      if (match) {
+        const imagesMap = await fetchImagesForProducts([match.product.id]);
+        res.json({
+          ok: true,
+          data: mapDbRowToProduct(match, imagesMap),
+        } satisfies ApiResponse<Product>);
+        return;
+      }
+    }
+
+    if (process.env['NODE_ENV'] !== 'test') {
+      res.status(404).json({
+        ok: false,
+        error: {
+          code: 'PRODUCT_NOT_FOUND',
+          message: `Product with id "${id}" was not found.`,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+  } catch (dbErr) {
+    console.warn('[Products DB Query Warning]', (dbErr as Error).message);
+    if (process.env['NODE_ENV'] !== 'test') {
+      res.status(500).json({
+        ok: false,
+        error: {
+          code: 'DATABASE_ERROR',
+          message: 'Failed to retrieve product from the database.',
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+  }
+
+  const product = DEMO_PRODUCTS.find((p) => p.id === id && p.status === 'active');
   if (!product) {
-    const errorBody: ApiResponse<never> = {
+    res.status(404).json({
       ok: false,
       error: {
         code: 'PRODUCT_NOT_FOUND',
         message: `Product with id "${id}" was not found.`,
       },
-    };
-    res.status(404).json(errorBody);
+    } satisfies ApiResponse<never>);
     return;
   }
 
-  const responseBody: ApiResponse<Product> = {
+  res.json({
     ok: true,
     data: product,
-  };
-
-  res.json(responseBody);
+  } satisfies ApiResponse<Product>);
 });

@@ -61,6 +61,7 @@ describe('Header component', () => {
       'href',
       '/artisan/dashboard',
     );
+    expect(screen.getByRole('link', { name: 'My Orders' })).toHaveAttribute('href', '/orders');
     expect(screen.queryByRole('link', { name: 'Sell with Us' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Admin Console' })).not.toBeInTheDocument();
   });

@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import Razorpay from 'razorpay';
-import { eq } from 'drizzle-orm';
+import { and, eq, gte, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import type {
   CreatePaymentOrderRequest,
   CreatePaymentOrderResponse,
@@ -10,7 +10,13 @@ import type {
   OrderLineItem,
 } from '@craftsure/shared-types';
 import { env } from '../../config/env';
-import { db, ordersTable, orderItemsTable, productsTable } from '../../database';
+import {
+  db,
+  ordersTable,
+  orderItemsTable,
+  productsTable,
+  artisanProfilesTable,
+} from '../../database';
 import { ordersMap } from '../orders/orders.router';
 import { DEMO_PRODUCTS } from '../products/products.router';
 
@@ -96,55 +102,74 @@ export class PaymentsService {
     stockCount: number;
     status: string;
   }> {
-    // 1. Check in-memory demo catalogue first for instant resolution
-    const demoProd = DEMO_PRODUCTS.find((p) => p.id === productId);
-    if (demoProd) {
-      if (demoProd.status !== 'active' || demoProd.stockCount < requestedQuantity) {
-        throw new PaymentError(
-          `Product "${demoProd.title}" is currently unavailable or has insufficient stock.`,
-          'INSUFFICIENT_STOCK',
-          400,
-        );
+    // 1. Check PostgreSQL database first for authoritative published & approved products
+    if (isValidUuid(productId)) {
+      try {
+        const rows = await db
+          .select({
+            product: productsTable,
+          })
+          .from(productsTable)
+          .leftJoin(artisanProfilesTable, eq(productsTable.artisanId, artisanProfilesTable.id))
+          .where(
+            and(
+              eq(productsTable.id, productId),
+              or(isNull(productsTable.artisanId), eq(artisanProfilesTable.approvalStatus, 'approved')),
+            ),
+          );
+
+        const dbProduct = rows[0]?.product;
+        if (dbProduct) {
+          if (dbProduct.status !== 'active' || dbProduct.stockCount < requestedQuantity) {
+            throw new PaymentError(
+              `Product "${dbProduct.title}" is currently unavailable or has insufficient stock.`,
+              'INSUFFICIENT_STOCK',
+              400,
+            );
+          }
+          return {
+            id: dbProduct.id,
+            title: dbProduct.title,
+            priceInPaise: dbProduct.priceInPaise,
+            imageUrl: null,
+            stockCount: dbProduct.stockCount,
+            status: dbProduct.status,
+          };
+        }
+      } catch (err) {
+        if (err instanceof PaymentError) {
+          throw err;
+        }
+        if (process.env['NODE_ENV'] !== 'test') {
+          throw new PaymentError(
+            'Unable to verify product availability with the database.',
+            'DATABASE_ERROR',
+            500,
+          );
+        }
       }
-      return {
-        id: demoProd.id,
-        title: demoProd.title,
-        priceInPaise: demoProd.priceInPaise,
-        imageUrl: demoProd.images[0]?.url ?? null,
-        stockCount: demoProd.stockCount,
-        status: demoProd.status,
-      };
     }
 
-    // 2. Check PostgreSQL database for dynamic products
-    try {
-      const [dbProduct] = await db
-        .select()
-        .from(productsTable)
-        .where(eq(productsTable.id, productId));
-
-      if (dbProduct) {
-        if (dbProduct.status !== 'active' || dbProduct.stockCount < requestedQuantity) {
+    // 2. Test-only fallback to in-memory DEMO_PRODUCTS when DB has no rows
+    if (process.env['NODE_ENV'] === 'test') {
+      const demoProd = DEMO_PRODUCTS.find((p) => p.id === productId);
+      if (demoProd) {
+        if (demoProd.status !== 'active' || demoProd.stockCount < requestedQuantity) {
           throw new PaymentError(
-            `Product "${dbProduct.title}" is currently unavailable or has insufficient stock.`,
+            `Product "${demoProd.title}" is currently unavailable or has insufficient stock.`,
             'INSUFFICIENT_STOCK',
             400,
           );
         }
         return {
-          id: dbProduct.id,
-          title: dbProduct.title,
-          priceInPaise: dbProduct.priceInPaise,
-          imageUrl: null,
-          stockCount: dbProduct.stockCount,
-          status: dbProduct.status,
+          id: demoProd.id,
+          title: demoProd.title,
+          priceInPaise: demoProd.priceInPaise,
+          imageUrl: demoProd.images[0]?.url ?? null,
+          stockCount: demoProd.stockCount,
+          status: demoProd.status,
         };
       }
-    } catch (err) {
-      if (err instanceof PaymentError) {
-        throw err;
-      }
-      // Offline fallback when product is absent from DB
     }
 
     throw new PaymentError(
@@ -201,6 +226,72 @@ export class PaymentsService {
     }
 
     return { items: resolvedItems, subtotalPaise };
+  }
+
+  /**
+   * Atomically reserves/decrements stock inside an active database transaction.
+   * Prevents overselling under concurrent requests via conditional UPDATE.
+   */
+  public async reserveInventoryInTx(
+    tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+    items: Array<{ productId: string; quantity: number }>,
+  ): Promise<void> {
+    const aggregated = new Map<string, number>();
+    for (const item of items) {
+      if (!isValidUuid(item.productId)) continue;
+      aggregated.set(item.productId, (aggregated.get(item.productId) ?? 0) + item.quantity);
+    }
+
+    for (const [productId, qty] of aggregated.entries()) {
+      const [updated] = await tx
+        .update(productsTable)
+        .set({
+          stockCount: sql`${productsTable.stockCount} - ${qty}`,
+          status: sql`CASE WHEN ${productsTable.stockCount} - ${qty} <= 0 THEN 'out_of_stock'::product_status ELSE ${productsTable.status} END`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(productsTable.id, productId),
+            eq(productsTable.status, 'active'),
+            gte(productsTable.stockCount, qty),
+          ),
+        )
+        .returning({ id: productsTable.id });
+
+      if (!updated) {
+        throw new PaymentError(
+          `Insufficient stock or product unavailable for "${productId}".`,
+          'INSUFFICIENT_STOCK',
+          400,
+        );
+      }
+    }
+  }
+
+  /**
+   * Restores stock inside an active database transaction on cancellation or failed payment.
+   */
+  public async restoreInventoryInTx(
+    tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+    items: Array<{ productId: string | null; quantity: number }>,
+  ): Promise<void> {
+    const aggregated = new Map<string, number>();
+    for (const item of items) {
+      if (!item.productId || !isValidUuid(item.productId)) continue;
+      aggregated.set(item.productId, (aggregated.get(item.productId) ?? 0) + item.quantity);
+    }
+
+    for (const [productId, qty] of aggregated.entries()) {
+      await tx
+        .update(productsTable)
+        .set({
+          stockCount: sql`${productsTable.stockCount} + ${qty}`,
+          status: sql`CASE WHEN ${productsTable.status} = 'out_of_stock' AND ${productsTable.stockCount} + ${qty} > 0 THEN 'active'::product_status ELSE ${productsTable.status} END`,
+          updatedAt: new Date(),
+        })
+        .where(eq(productsTable.id, productId));
+    }
   }
 
   /**
@@ -280,9 +371,11 @@ export class PaymentsService {
 
     const validBuyerId = isValidUuid(buyerId) ? buyerId : null;
 
-    // Persist to PostgreSQL (fail closed outside test environment)
+    // Persist to PostgreSQL and reserve inventory atomically (fail closed outside test environment)
     try {
       await db.transaction(async (tx) => {
+        await this.reserveInventoryInTx(tx, lineItemDetails);
+
         await tx
           .insert(ordersTable)
           .values({
@@ -319,6 +412,9 @@ export class PaymentsService {
         }
       });
     } catch (dbErr) {
+      if (dbErr instanceof PaymentError) {
+        throw dbErr;
+      }
       if (process.env['NODE_ENV'] !== 'test') {
         throw new PaymentError(
           `Failed to persist payment order: ${(dbErr as Error).message}`,
@@ -462,7 +558,7 @@ export class PaymentsService {
           paymentVerifiedAt: new Date(verifiedTimestamp),
           updatedAt: new Date(),
         })
-        .where(eq(ordersTable.id, orderId));
+        .where(and(eq(ordersTable.id, orderId), ne(ordersTable.paymentStatus, 'paid')));
     } catch (dbErr) {
       if (process.env['NODE_ENV'] !== 'test') {
         throw new PaymentError(
@@ -601,7 +697,7 @@ export class PaymentsService {
             paymentVerifiedAt: new Date(verifiedTimestamp),
             updatedAt: new Date(),
           })
-          .where(eq(ordersTable.id, targetOrder.id));
+          .where(and(eq(ordersTable.id, targetOrder.id), ne(ordersTable.paymentStatus, 'paid')));
       } catch (dbErr) {
         if (process.env['NODE_ENV'] !== 'test') {
           throw new PaymentError(
@@ -618,18 +714,119 @@ export class PaymentsService {
     }
 
     if (event === 'payment.failed') {
+      if (targetOrder.paymentStatus === 'paid' || targetOrder.paymentStatus === 'failed') {
+        return { processed: true, reason: `Order already ${targetOrder.paymentStatus}` };
+      }
+
+      try {
+        await db.transaction(async (tx) => {
+          const [markedFailed] = await tx
+            .update(ordersTable)
+            .set({
+              status: 'cancelled',
+              paymentStatus: 'failed',
+              updatedAt: new Date(),
+            })
+            .where(
+              and(
+                eq(ordersTable.id, targetOrder.id),
+                eq(ordersTable.paymentStatus, 'pending'),
+              ),
+            )
+            .returning({ id: ordersTable.id });
+
+          if (markedFailed) {
+            const dbItems = await tx
+              .select({ productId: orderItemsTable.productId, quantity: orderItemsTable.quantity })
+              .from(orderItemsTable)
+              .where(eq(orderItemsTable.orderId, targetOrder.id));
+            await this.restoreInventoryInTx(tx, dbItems);
+          }
+        });
+      } catch (dbErr) {
+        if (process.env['NODE_ENV'] !== 'test') {
+          throw new PaymentError(
+            `Failed to handle failed payment webhook: ${(dbErr as Error).message}`,
+            'DATABASE_ERROR',
+            500,
+          );
+        }
+      }
+
       const updatedOrder: Order = {
         ...targetOrder,
-        status: 'pending',
+        status: 'cancelled',
         paymentStatus: 'failed',
         updatedAt: new Date().toISOString(),
       };
 
       ordersMap.set(targetOrder.id, updatedOrder);
-      return { processed: true, reason: 'Payment marked as failed' };
+      return { processed: true, reason: 'Payment marked as failed and reserved stock restored' };
     }
 
     return { processed: true, reason: `Event ${event} ignored` };
+  }
+
+  /**
+   * Releases reserved inventory for abandoned pending Razorpay orders older than ttlMinutes.
+   * Safe to invoke from an admin reconciliation endpoint or scheduled background job.
+   */
+  public async releaseExpiredPendingOrders(ttlMinutes = 30): Promise<{ releasedOrderIds: string[] }> {
+    const cutoff = new Date(Date.now() - ttlMinutes * 60 * 1000);
+    const expiredOrders = await db
+      .select({ id: ordersTable.id })
+      .from(ordersTable)
+      .where(
+        and(
+          eq(ordersTable.paymentMethod, 'razorpay'),
+          eq(ordersTable.paymentStatus, 'pending'),
+          eq(ordersTable.status, 'pending'),
+          lt(ordersTable.createdAt, cutoff),
+        ),
+      );
+
+    const releasedOrderIds: string[] = [];
+    for (const row of expiredOrders) {
+      await db.transaction(async (tx) => {
+        const [cancelled] = await tx
+          .update(ordersTable)
+          .set({
+            status: 'cancelled',
+            paymentStatus: 'failed',
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(ordersTable.id, row.id),
+              eq(ordersTable.status, 'pending'),
+              eq(ordersTable.paymentStatus, 'pending'),
+            ),
+          )
+          .returning({ id: ordersTable.id });
+
+        if (!cancelled) return;
+
+        const items = await tx
+          .select({ productId: orderItemsTable.productId, quantity: orderItemsTable.quantity })
+          .from(orderItemsTable)
+          .where(eq(orderItemsTable.orderId, row.id));
+
+        await this.restoreInventoryInTx(tx, items);
+        releasedOrderIds.push(row.id);
+
+        const cached = ordersMap.get(row.id);
+        if (cached) {
+          ordersMap.set(row.id, {
+            ...cached,
+            status: 'cancelled',
+            paymentStatus: 'failed',
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      });
+    }
+
+    return { releasedOrderIds };
   }
 }
 

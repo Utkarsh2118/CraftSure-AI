@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../../app';
 import { db } from '../../database';
+import { paymentsService } from '../payments/payments.service';
 import { ordersMap } from './orders.router';
 
 describe('Orders API routes with PostgreSQL Persistence & Security', () => {
@@ -224,6 +225,14 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
 
   it('returns HTTP 500 when database persistence fails in production rather than faking 201', async () => {
     process.env['NODE_ENV'] = 'production';
+    vi.spyOn(paymentsService, 'getAuthoritativeProduct').mockResolvedValueOnce({
+      id: 'prod-chikankari-kurta-01',
+      title: 'Hand-Embroidered Lucknowi Chikankari Kurta',
+      priceInPaise: 380000,
+      imageUrl: null,
+      stockCount: 12,
+      status: 'active',
+    });
     vi.spyOn(db, 'transaction').mockRejectedValueOnce(new Error('DB connection lost'));
 
     const res = await request(app)
@@ -337,5 +346,120 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
     expect(res.status).toBe(404);
     expect(res.body.ok).toBe(false);
     expect(res.body.error.code).toBe('ORDER_NOT_FOUND');
+  });
+
+  it('rejects concurrent COD order when atomic PostgreSQL stock reservation returns no row (400 INSUFFICIENT_STOCK)', async () => {
+    const productUuid = '10000000-0000-4000-8000-000000000077';
+    vi.spyOn(paymentsService, 'getAuthoritativeProduct').mockResolvedValueOnce({
+      id: productUuid,
+      title: 'Limited Brass Urn',
+      priceInPaise: 250000,
+      imageUrl: null,
+      stockCount: 1,
+      status: 'active',
+    });
+
+    vi.spyOn(db, 'transaction').mockImplementation(async (callback) => {
+      const mockTx = {
+        update: vi.fn().mockReturnValue({
+          set: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              returning: vi.fn().mockResolvedValue([]),
+            }),
+          }),
+        }),
+      };
+      return await callback(mockTx as unknown as Parameters<typeof callback>[0]);
+    });
+
+    const res = await request(app)
+      .post('/api/orders')
+      .set('Authorization', 'Bearer demo-buyer')
+      .send({
+        buyerName: 'Ananya Sharma',
+        buyerEmail: 'ananya@example.in',
+        buyerPhone: '9876543210',
+        shippingAddress: {
+          line1: '14, Civil Lines',
+          city: 'Prayagraj',
+          pincode: '211001',
+        },
+        lineItems: [{ productId: productUuid, quantity: 1 }],
+      });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('INSUFFICIENT_STOCK');
+  });
+
+  it('allows owner to cancel confirmed order and blocks cross-buyer or shipped cancellation', async () => {
+    const orderId = 'CS-UP-2026-888111';
+    ordersMap.set(orderId, {
+      id: orderId,
+      buyerId: 'user-buyer-01',
+      lineItems: [
+        {
+          productId: 'prod-chikankari-kurta-01',
+          quantity: 1,
+          snapshotPriceInPaise: 285000,
+          snapshotTitle: 'Kurta',
+          snapshotImageUrl: null,
+        },
+      ],
+      status: 'confirmed',
+      paymentMethod: 'cod',
+      paymentStatus: 'pending',
+      shippingAddress: {
+        line1: '14 Civil Lines',
+        city: 'Prayagraj',
+        state: 'Uttar Pradesh',
+        pincode: '211001',
+        country: 'India',
+      },
+      totalInPaise: 285000,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    const forbiddenRes = await request(app)
+      .post(`/api/orders/${orderId}/cancel`)
+      .set('Authorization', 'Bearer demo-artisan');
+    expect(forbiddenRes.status).toBe(403);
+
+    const cancelRes = await request(app)
+      .post(`/api/orders/${orderId}/cancel`)
+      .set('Authorization', 'Bearer demo-buyer');
+    expect(cancelRes.status).toBe(200);
+    expect(cancelRes.body.data.status).toBe('cancelled');
+
+    const secondCancelRes = await request(app)
+      .post(`/api/orders/${orderId}/cancel`)
+      .set('Authorization', 'Bearer demo-buyer');
+    expect(secondCancelRes.status).toBe(400);
+    expect(secondCancelRes.body.error.code).toBe('INVALID_ORDER_STATE');
+
+    const paidOrderId = 'CS-UP-2026-888222';
+    ordersMap.set(paidOrderId, {
+      id: paidOrderId,
+      buyerId: 'user-buyer-01',
+      lineItems: [],
+      status: 'confirmed',
+      paymentMethod: 'razorpay',
+      paymentStatus: 'paid',
+      shippingAddress: {
+        line1: '14 Civil Lines',
+        city: 'Prayagraj',
+        state: 'Uttar Pradesh',
+        pincode: '211001',
+        country: 'India',
+      },
+      totalInPaise: 285000,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    const paidCancelRes = await request(app)
+      .post(`/api/orders/${paidOrderId}/cancel`)
+      .set('Authorization', 'Bearer demo-buyer');
+    expect(paidCancelRes.status).toBe(400);
+    expect(paidCancelRes.body.error.code).toBe('REFUND_REQUIRED');
   });
 });

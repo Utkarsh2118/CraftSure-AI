@@ -1,15 +1,15 @@
 'use client';
 
-import { Suspense, useState, useMemo } from 'react';
+import { Suspense, useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { ShoppingBag, ShieldCheck, Check } from 'lucide-react';
+import { ShoppingBag, ShieldCheck, Check, Search } from 'lucide-react';
 import { Header } from '@/components/layout/Header/Header';
 import { Badge } from '@/components/ui/Badge/Badge';
-import { DISTRICTS, filterProducts } from '@/lib/data/catalogue';
+import { api } from '@/lib/api/client';
 import { formatPaise } from '@/lib/utils/currency';
 import { useCartStore } from '@/lib/store/cart';
-import type { CraftCategory } from '@craftsure/shared-types';
+import type { CraftCategory, District, Product } from '@craftsure/shared-types';
 import styles from './page.module.css';
 
 const CATEGORY_OPTIONS: { label: string; value: CraftCategory | 'all' }[] = [
@@ -32,26 +32,95 @@ function BrowseContent() {
   const [selectedCategory, setSelectedCategory] = useState<CraftCategory | 'all'>(initialCategory);
   const [giOnly, setGiOnly] = useState(false);
   const [sortOption, setSortOption] = useState('latest');
+  const [searchQuery, setSearchQuery] = useState('');
   const [addedId, setAddedId] = useState<string | null>(null);
+
+  const [districts, setDistricts] = useState<District[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const addItemToCart = useCartStore((state) => state.addItem);
 
-  const filteredProducts = useMemo(() => {
-    return filterProducts({
-      district: selectedDistrict === 'all' ? undefined : selectedDistrict,
-      category: selectedCategory === 'all' ? undefined : selectedCategory,
-      craft: initialCraft || undefined,
-      giCertifiedOnly: giOnly,
-      sort: sortOption,
-    });
-  }, [selectedDistrict, selectedCategory, initialCraft, giOnly, sortOption]);
+  useEffect(() => {
+    let active = true;
+    api
+      .getDistricts()
+      .then((data) => {
+        if (active) setDistricts(data);
+      })
+      .catch(() => {
+        // Non-blocking: district dropdown gracefully stays empty if districts endpoint fails
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
-  const handleAddToCart = (product: (typeof filteredProducts)[0]) => {
+  const loadProducts = useCallback(async () => {
+    setIsLoading(true);
+    setErrorMessage(null);
+    try {
+      const data = await api.getProducts({
+        district: selectedDistrict === 'all' ? undefined : selectedDistrict,
+        category: selectedCategory === 'all' ? undefined : selectedCategory,
+        craft: initialCraft || undefined,
+        ...(searchQuery.trim() ? { q: searchQuery.trim() } : {}),
+        giCertifiedOnly: giOnly || undefined,
+        sort: sortOption as 'latest' | 'price_asc' | 'price_desc',
+      });
+      setProducts(data);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Unable to load products from the catalogue.',
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  }, [selectedDistrict, selectedCategory, initialCraft, searchQuery, giOnly, sortOption]);
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const data = await api.getProducts({
+          district: selectedDistrict === 'all' ? undefined : selectedDistrict,
+          category: selectedCategory === 'all' ? undefined : selectedCategory,
+          craft: initialCraft || undefined,
+          ...(searchQuery.trim() ? { q: searchQuery.trim() } : {}),
+          giCertifiedOnly: giOnly || undefined,
+          sort: sortOption as 'latest' | 'price_asc' | 'price_desc',
+        });
+        if (!active) return;
+        setProducts(data);
+        setErrorMessage(null);
+      } catch (err) {
+        if (!active) return;
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Unable to load products from the catalogue.',
+        );
+      } finally {
+        if (active) setIsLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [selectedDistrict, selectedCategory, initialCraft, searchQuery, giOnly, sortOption]);
+
+  const handleAddToCart = (product: Product) => {
     addItemToCart(product, 1);
     setAddedId(product.id);
     setTimeout(() => {
       setAddedId(null);
     }, 1500);
+  };
+
+  const resetFilters = () => {
+    setSelectedDistrict('all');
+    setSelectedCategory('all');
+    setGiOnly(false);
+    setSearchQuery('');
   };
 
   return (
@@ -68,19 +137,37 @@ function BrowseContent() {
         <aside className={styles.sidebar} aria-label="Filters">
           <div className={styles.filterHeading}>
             <span>Filter Catalogue</span>
-            {(selectedDistrict !== 'all' || selectedCategory !== 'all' || giOnly) && (
+            {(selectedDistrict !== 'all' || selectedCategory !== 'all' || giOnly || searchQuery) && (
               <button
                 type="button"
                 className={styles.clearButton}
-                onClick={() => {
-                  setSelectedDistrict('all');
-                  setSelectedCategory('all');
-                  setGiOnly(false);
-                }}
+                onClick={resetFilters}
               >
                 Reset All
               </button>
             )}
+          </div>
+
+          <div className={styles.filterGroup}>
+            <label htmlFor="product-search" className={styles.filterLabel}>
+              Search Products
+            </label>
+            <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+              <Search
+                size={15}
+                aria-hidden="true"
+                style={{ position: 'absolute', left: 10, color: 'var(--color-text-muted)' }}
+              />
+              <input
+                id="product-search"
+                type="search"
+                placeholder="Search crafts, materials..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className={styles.select}
+                style={{ paddingLeft: 32 }}
+              />
+            </div>
           </div>
 
           <div className={styles.filterGroup}>
@@ -93,8 +180,8 @@ function BrowseContent() {
               onChange={(e) => setSelectedDistrict(e.target.value)}
               className={styles.select}
             >
-              <option value="all">All UP Districts (20)</option>
-              {DISTRICTS.map((d) => (
+              <option value="all">All UP Districts ({districts.length || 20})</option>
+              {districts.map((d) => (
                 <option key={d.slug} value={d.slug}>
                   {d.name} ({d.division.replace(' Division', '')})
                 </option>
@@ -138,11 +225,20 @@ function BrowseContent() {
         <main>
           <div className={styles.topBar}>
             <span className={styles.resultCount}>
-              Showing <strong>{filteredProducts.length}</strong> authentic handcrafted items
+              {isLoading ? (
+                'Loading handcrafted items...'
+              ) : (
+                <>
+                  Showing <strong>{products.length}</strong> authentic handcrafted items
+                </>
+              )}
             </span>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
-              <label htmlFor="sort-select" style={{ fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)' }}>
+              <label
+                htmlFor="sort-select"
+                style={{ fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)' }}
+              >
                 Sort by:
               </label>
               <select
@@ -158,58 +254,78 @@ function BrowseContent() {
             </div>
           </div>
 
-          <div className={styles.grid}>
-            {filteredProducts.map((product) => (
-              <article key={product.id} className={styles.card}>
-                <div className={styles.imageWrapper}>
-                  {product.images[0]?.url ? (
-                    <img
-                      src={product.images[0].url}
-                      alt={product.images[0].altText}
-                      className={styles.cardImage}
-                      loading="lazy"
-                    />
-                  ) : null}
-                  <div className={styles.badgeOverlay}>
-                    {product.originDistrict && (
-                      <Badge variant="district">{product.originDistrict}</Badge>
-                    )}
-                    {product.isGiCraftItem && (
-                      <Badge variant="gi">GI Verified</Badge>
-                    )}
-                  </div>
-                </div>
-
-                <div className={styles.cardContent}>
-                  <span className={styles.artisanName}>{product.artisanShopName}</span>
-                  <h2 className={styles.cardTitle}>
-                    <Link href={`/products/${product.id}`}>{product.title}</Link>
-                  </h2>
-                  <p className={styles.cardDesc}>{product.description}</p>
-
-                  <div className={styles.priceRow}>
-                    <span className={styles.price}>{formatPaise(product.priceInPaise)}</span>
-                    <button
-                      type="button"
-                      className={styles.addToCartBtn}
-                      onClick={() => handleAddToCart(product)}
-                      aria-label={`Add ${product.title} to cart`}
-                    >
-                      {addedId === product.id ? (
-                        <>
-                          <Check size={14} aria-hidden="true" /> Added
-                        </>
-                      ) : (
-                        <>
-                          <ShoppingBag size={14} aria-hidden="true" /> Add to Cart
-                        </>
+          {errorMessage ? (
+            <div role="alert" style={{ padding: '2rem', textAlign: 'center', border: '1px solid #fecaca', borderRadius: 12 }}>
+              <p style={{ color: '#b91c1c', marginBottom: '1rem' }}>{errorMessage}</p>
+              <button type="button" className={styles.clearButton} onClick={() => void loadProducts()}>
+                Retry
+              </button>
+            </div>
+          ) : isLoading ? (
+            <div style={{ padding: '3rem 0', textAlign: 'center', color: 'var(--color-text-secondary)' }}>
+              Loading live catalogue from CraftSure AI...
+            </div>
+          ) : products.length === 0 ? (
+            <div style={{ padding: '3rem 1rem', textAlign: 'center' }}>
+              <p style={{ color: 'var(--color-text-secondary)', marginBottom: '1rem' }}>
+                No handcrafted products match your current filters.
+              </p>
+              <button type="button" className={styles.clearButton} onClick={resetFilters}>
+                Reset Filters
+              </button>
+            </div>
+          ) : (
+            <div className={styles.grid}>
+              {products.map((product) => (
+                <article key={product.id} className={styles.card}>
+                  <div className={styles.imageWrapper}>
+                    {product.images[0]?.url ? (
+                      <img
+                        src={product.images[0].url}
+                        alt={product.images[0].altText}
+                        className={styles.cardImage}
+                        loading="lazy"
+                      />
+                    ) : null}
+                    <div className={styles.badgeOverlay}>
+                      {product.originDistrict && (
+                        <Badge variant="district">{product.originDistrict}</Badge>
                       )}
-                    </button>
+                      {product.isGiCraftItem && <Badge variant="gi">GI Verified</Badge>}
+                    </div>
                   </div>
-                </div>
-              </article>
-            ))}
-          </div>
+
+                  <div className={styles.cardContent}>
+                    <span className={styles.artisanName}>{product.artisanShopName}</span>
+                    <h2 className={styles.cardTitle}>
+                      <Link href={`/products/${product.id}`}>{product.title}</Link>
+                    </h2>
+                    <p className={styles.cardDesc}>{product.description}</p>
+
+                    <div className={styles.priceRow}>
+                      <span className={styles.price}>{formatPaise(product.priceInPaise)}</span>
+                      <button
+                        type="button"
+                        className={styles.addToCartBtn}
+                        onClick={() => handleAddToCart(product)}
+                        aria-label={`Add ${product.title} to cart`}
+                      >
+                        {addedId === product.id ? (
+                          <>
+                            <Check size={14} aria-hidden="true" /> Added
+                          </>
+                        ) : (
+                          <>
+                            <ShoppingBag size={14} aria-hidden="true" /> Add to Cart
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
         </main>
       </div>
     </div>
@@ -221,11 +337,16 @@ export default function BrowsePage() {
     <>
       <Header />
       <div className={styles.main} id="main-content">
-        <Suspense fallback={<div className="container" style={{ padding: '2rem 0' }}>Loading catalogue...</div>}>
+        <Suspense
+          fallback={
+            <div className="container" style={{ padding: '2rem 0' }}>
+              Loading catalogue...
+            </div>
+          }
+        >
           <BrowseContent />
         </Suspense>
       </div>
     </>
   );
 }
-

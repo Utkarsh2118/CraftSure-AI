@@ -574,5 +574,67 @@ describe('Payments API Routes (/api/payments)', () => {
       expect(webhookRes.body.error.code).toBe('DATABASE_ERROR');
       expect(ordersMap.get(orderId)?.paymentStatus).toBe('pending');
     });
+
+    it('restores reserved inventory once on payment.failed webhook and ignores duplicate failed callbacks', async () => {
+      const orderId = 'CS-UP-2026-444555';
+      const razorpayOrderId = 'order_fail_restore_01';
+      ordersMap.set(orderId, {
+        id: orderId,
+        buyerId: 'user-buyer-01',
+        lineItems: [],
+        status: 'pending',
+        paymentMethod: 'razorpay',
+        paymentStatus: 'pending',
+        razorpayOrderId,
+        shippingAddress: {
+          line1: '14 Civil Lines',
+          city: 'Prayagraj',
+          state: 'Uttar Pradesh',
+          pincode: '211001',
+          country: 'India',
+        },
+        totalInPaise: 250000,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+
+      const webhookPayload = {
+        event: 'payment.failed',
+        payload: {
+          payment: {
+            entity: {
+              id: 'pay_fail_01',
+              order_id: razorpayOrderId,
+            },
+          },
+        },
+      };
+      const webhookBody = JSON.stringify(webhookPayload);
+      const webhookSecret = env.RAZORPAY_WEBHOOK_SECRET || 'test_webhook_secret_12345';
+      (env as { RAZORPAY_WEBHOOK_SECRET: string }).RAZORPAY_WEBHOOK_SECRET = webhookSecret;
+      const validSignature = crypto
+        .createHmac('sha256', webhookSecret)
+        .update(Buffer.from(webhookBody, 'utf8'))
+        .digest('hex');
+
+      const firstRes = await request(app)
+        .post('/api/payments/webhook')
+        .set('x-razorpay-signature', validSignature)
+        .set('Content-Type', 'application/json')
+        .send(webhookBody);
+
+      expect(firstRes.status).toBe(200);
+      expect(ordersMap.get(orderId)?.status).toBe('cancelled');
+      expect(ordersMap.get(orderId)?.paymentStatus).toBe('failed');
+
+      const duplicateRes = await request(app)
+        .post('/api/payments/webhook')
+        .set('x-razorpay-signature', validSignature)
+        .set('Content-Type', 'application/json')
+        .send(webhookBody);
+
+      expect(duplicateRes.status).toBe(200);
+      expect(duplicateRes.body.data.reason).toContain('Order already failed');
+    });
   });
 });

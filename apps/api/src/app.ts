@@ -18,6 +18,7 @@ export function createApp(): express.Express {
   // ── Middleware ───────────────────────────────────────────────────────────
   app.use(
     express.json({
+      limit: '8mb',
       verify: (req, _res, buf) => {
         (req as unknown as { rawBody?: Buffer }).rawBody = buf;
       },
