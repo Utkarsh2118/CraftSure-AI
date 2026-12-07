@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import { createApp } from './app';
 
@@ -184,30 +184,96 @@ describe('API App Endpoints and Middleware', () => {
   });
 
   describe('POST /api/ai/visual-search', () => {
-    it('returns similarity match with calibrated confidence for craft query', async () => {
+    const validPngBase64 = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    ]).toString('base64');
+
+    it('rejects missing imageBase64 with 400 VALIDATION_ERROR', async () => {
       const res = await request(app)
         .post('/api/ai/visual-search')
-        .send({ sampleQuery: 'lucknow_chikankari' });
+        .send({});
+
+      expect(res.status).toBe(400);
+      expect(res.body.ok).toBe(false);
+      expect(res.body.error.code).toBe('VALIDATION_ERROR');
+    });
+
+    it('returns 503 AI_SERVICE_UNAVAILABLE when the FastAPI inference service is unreachable', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('ECONNREFUSED'));
+
+      const res = await request(app)
+        .post('/api/ai/visual-search')
+        .send({ imageBase64: validPngBase64, mimeType: 'image/png' });
+
+      expect(res.status).toBe(503);
+      expect(res.body.ok).toBe(false);
+      expect(res.body.error.code).toBe('AI_SERVICE_UNAVAILABLE');
+      fetchSpy.mockRestore();
+    });
+
+    it('forwards image to AI service and returns genuine similarity_match result', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: 'similarity_match',
+            calibratedConfidence: 0.84,
+            topMatches: [
+              {
+                craftDefinitionId: 'craft-lucknow-chikankari',
+                craftName: 'Lucknow Chikankari',
+                craftSlug: 'lucknow-chikankari',
+                primaryDistrictName: 'Lucknow',
+                detectedTechniques: ['Shadow Work (Bakhiya)', 'Murri', 'Jaali'],
+                visualSimilarityScore: 0.84,
+              },
+            ],
+            matchedProductScores: [],
+            disclaimer:
+              'Visual similarity indicates stylistic match only. Authenticity requires artisan verification.',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+
+      const res = await request(app)
+        .post('/api/ai/visual-search')
+        .send({ imageBase64: validPngBase64, mimeType: 'image/png' });
 
       expect(res.status).toBe(200);
       expect(res.body.ok).toBe(true);
       expect(res.body.data.status).toBe('similarity_match');
-      expect(res.body.data.calibratedConfidence).toBeGreaterThanOrEqual(0.7);
-      expect(res.body.data.topMatches).toHaveLength(1);
+      expect(res.body.data.calibratedConfidence).toBe(0.84);
       expect(res.body.data.topMatches[0].craftSlug).toBe('lucknow-chikankari');
       expect(res.body.data.disclaimer).toContain('Visual similarity indicates stylistic match only');
+      fetchSpy.mockRestore();
     });
 
-    it('rejects out-of-distribution non-craft item with status unsupported_or_inconclusive', async () => {
+    it('passes through out-of-distribution rejection from AI service', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: 'unsupported_or_inconclusive',
+            calibratedConfidence: 0.18,
+            topMatches: [],
+            matchedProductScores: [],
+            disclaimer:
+              'Visual similarity indicates stylistic match only. Authenticity requires artisan verification.',
+            rejectionReason: 'out_of_distribution',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+
       const res = await request(app)
         .post('/api/ai/visual-search')
-        .send({ sampleQuery: 'non_craft_synthetic' });
+        .send({ imageBase64: validPngBase64, mimeType: 'image/png' });
 
       expect(res.status).toBe(200);
       expect(res.body.ok).toBe(true);
       expect(res.body.data.status).toBe('unsupported_or_inconclusive');
       expect(res.body.data.rejectionReason).toBe('out_of_distribution');
       expect(res.body.data.topMatches).toHaveLength(0);
+      fetchSpy.mockRestore();
     });
   });
 });

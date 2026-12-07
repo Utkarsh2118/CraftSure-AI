@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef } from 'react';
+import { useState, useRef, type ChangeEvent } from 'react';
 import Link from 'next/link';
 import {
   Sparkles,
@@ -8,151 +8,91 @@ import {
   ShieldAlert,
   ArrowRight,
   Info,
+  AlertTriangle,
 } from 'lucide-react';
 import { Header } from '@/components/layout/Header/Header';
 import { Badge } from '@/components/ui/Badge/Badge';
-import { PRODUCTS } from '@/lib/data/catalogue';
+import { api } from '@/lib/api/client';
 import { formatPaise } from '@/lib/utils/currency';
+import type { VisualSearchResponse } from '@craftsure/shared-types';
 import styles from './page.module.css';
 
-interface DemoMatch {
-  status: 'similarity_match' | 'unsupported_or_inconclusive';
-  craftName: string;
-  craftSlug: string;
-  district: string;
-  confidence: number;
-  techniques: string[];
-  matchedProductId: string;
-  rejectionReason?: string;
-}
-
-const SAMPLE_QUERIES: { label: string; query: string; isOod?: boolean }[] = [
-  { label: 'Lucknow Chikankari Kurta', query: 'lucknow_chikankari' },
-  { label: 'Varanasi Banarasi Silk Brocade', query: 'banarasi_silk' },
-  { label: 'Moradabad Naqqaashi Brass Urn', query: 'moradabad_brass' },
-  { label: 'Gorakhpur Earthen Terracotta', query: 'gorakhpur_terracotta' },
-  { label: 'Saharanpur Carved Wood Screen', query: 'saharanpur_wood' },
-  { label: 'Non-Craft Modern Item (OOD Test)', query: 'non_craft_synthetic', isOod: true },
-];
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
 export default function VisualSearchPage() {
-  const [selectedSample, setSelectedSample] = useState<string>('lucknow_chikankari');
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
+  const [lastPayload, setLastPayload] = useState<{
+    imageBase64: string;
+    mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  } | null>(null);
   const [isSearching, setIsSearching] = useState<boolean>(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [result, setResult] = useState<VisualSearchResponse | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const runVisualSearch = async (payload: {
+    imageBase64: string;
+    mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  }) => {
+    setIsSearching(true);
+    setErrorMessage(null);
+    try {
+      const response = await api.visualSearch(payload);
+      setResult(response);
+    } catch (err) {
+      setResult(null);
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'Unable to reach the AI visual discovery service. Please try again.',
+      );
+    } finally {
+      setIsSearching(false);
+    }
+  };
+
+  const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    setIsSearching(true);
-    const fname = file.name.toLowerCase();
-    let query = 'lucknow_chikankari';
-    if (fname.includes('banarasi') || fname.includes('silk')) {
-      query = 'banarasi_silk';
-    } else if (fname.includes('brass') || fname.includes('metal')) {
-      query = 'moradabad_brass';
-    } else if (fname.includes('terracotta') || fname.includes('clay')) {
-      query = 'gorakhpur_terracotta';
-    } else if (fname.includes('wood') || fname.includes('carv')) {
-      query = 'saharanpur_wood';
-    } else if (
-      fname.includes('synthetic') ||
-      fname.includes('plastic') ||
-      fname.includes('machine')
-    ) {
-      query = 'non_craft_synthetic';
+
+    setErrorMessage(null);
+    setResult(null);
+
+    if (!ALLOWED_MIME_TYPES.has(file.type)) {
+      setErrorMessage('Please upload a JPEG, PNG, or WebP image.');
+      return;
     }
-    setSelectedSample(query);
-    setTimeout(() => {
-      setIsSearching(false);
-    }, 400);
+
+    if (file.size === 0 || file.size > MAX_IMAGE_BYTES) {
+      setErrorMessage('Image file size must be between 1 byte and 5 MB.');
+      return;
+    }
+
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(new Error('Failed to read selected image file.'));
+        reader.readAsDataURL(file);
+      });
+
+      const payload = {
+        imageBase64: dataUrl,
+        mimeType: file.type as 'image/jpeg' | 'image/png' | 'image/webp',
+      };
+      setPreviewUrl(dataUrl);
+      setSelectedFileName(file.name);
+      setLastPayload(payload);
+      await runVisualSearch(payload);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to process selected image.');
+    }
   };
 
-  // Compute visual search result based on query
-  const getResult = (query: string): DemoMatch => {
-    if (query === 'non_craft_synthetic') {
-      return {
-        status: 'unsupported_or_inconclusive',
-        craftName: 'Unrecognized Item',
-        craftSlug: '',
-        district: '',
-        confidence: 0.22,
-        techniques: [],
-        matchedProductId: '',
-        rejectionReason:
-          'This image does not match any indexed Uttar Pradesh traditional handicraft clusters. It may be modern industrial machinery or an unverified synthetic weave.',
-      };
-    }
-
-    if (query.includes('banarasi')) {
-      return {
-        status: 'similarity_match',
-        craftName: 'Varanasi Banarasi Silk Brocade',
-        craftSlug: 'banarasi-silk',
-        district: 'Varanasi',
-        confidence: 0.92,
-        techniques: ['Kadwa Weaving', 'Kalga Zari Borders', 'Katan Silk Warp'],
-        matchedProductId: 'prod-banarasi-saree-01',
-      };
-    }
-
-    if (query.includes('brass')) {
-      return {
-        status: 'similarity_match',
-        craftName: 'Moradabad Metal Craft & Brassware',
-        craftSlug: 'moradabad-brassware',
-        district: 'Moradabad',
-        confidence: 0.88,
-        techniques: ['Sand Casting', 'Naqqaashi (Hand Chasing)', 'Antique Patina'],
-        matchedProductId: 'prod-moradabad-brass-vase-01',
-      };
-    }
-
-    if (query.includes('terracotta')) {
-      return {
-        status: 'similarity_match',
-        craftName: 'Gorakhpur Terracotta',
-        craftSlug: 'gorakhpur-terracotta',
-        district: 'Gorakhpur',
-        confidence: 0.94,
-        techniques: ['Hand Modeling without Mold', 'Clay Filigree Strips', 'Wood Firing'],
-        matchedProductId: 'prod-gorakhpur-terracotta-elephant-01',
-      };
-    }
-
-    if (query.includes('wood')) {
-      return {
-        status: 'similarity_match',
-        craftName: 'Saharanpur Wood Carving',
-        craftSlug: 'saharanpur-wood-carving',
-        district: 'Saharanpur',
-        confidence: 0.91,
-        techniques: ['Lattice Cutwork (Jali)', 'Deep Floral Chiseling', 'Beeswax Buffing'],
-        matchedProductId: 'prod-saharanpur-wood-screen-01',
-      };
-    }
-
-    // Default Chikankari
-    return {
-      status: 'similarity_match',
-      craftName: 'Lucknow Chikankari',
-      craftSlug: 'lucknow-chikankari',
-      district: 'Lucknow',
-      confidence: 0.89,
-      techniques: ['Shadow Work (Bakhiya)', 'Murri Knotting', 'Openwork Jaali'],
-      matchedProductId: 'prod-chikankari-kurta-01',
-    };
-  };
-
-  const currentResult = getResult(selectedSample);
-  const matchedProduct = PRODUCTS.find((p) => p.id === currentResult.matchedProductId);
-
-  const handleSelectSample = (query: string) => {
-    setIsSearching(true);
-    setSelectedSample(query);
-    setTimeout(() => {
-      setIsSearching(false);
-    }, 300);
-  };
+  const topMatch = result?.topMatches[0] ?? null;
 
   return (
     <>
@@ -160,182 +100,223 @@ export default function VisualSearchPage() {
       <main className={styles.main} id="main-content">
         <div className="container">
           <header className={styles.header}>
-            <h1 className={styles.title}>AI-Powered Craft Discovery</h1>
+            <div className={styles.eyebrow}>
+              <Sparkles size={14} aria-hidden="true" />
+              <span>CLIP + FAISS Visual Craft Discovery</span>
+            </div>
+            <h1 className={styles.title}>Visual Craft &amp; Technique Search</h1>
             <p className={styles.subtitle}>
-              Upload a photograph of any textile, metalware, woodwork, or pottery to identify its
-              traditional Uttar Pradesh craft style and discover verified artisan creations.
+              Upload a photograph of any handcrafted textile, brassware, woodwork, or pottery piece
+              to compute genuine CLIP visual embeddings and retrieve matching Uttar Pradesh crafts.
             </p>
           </header>
 
-          <div className={styles.demoBanner}>
-            <Info size={18} style={{ color: 'var(--color-primary)', flexShrink: 0 }} aria-hidden="true" />
-            <span>
-              <strong>Pilot Model Architecture:</strong> DINOv2 / CLIP vision backbone with calibrated
-              Platt scaling and out-of-distribution (OOD) rejection classifier for the 5 pilot UP crafts.
-            </span>
-          </div>
+          <div className={styles.workspace}>
+            <section className={styles.uploadPanel} aria-label="Image Upload">
+              <h2 className={styles.panelTitle}>1. Upload Craft Photograph</h2>
 
-          {/* Interactive Upload Area */}
-          <input
-            type="file"
-            ref={fileInputRef}
-            onChange={handleFileUpload}
-            accept="image/jpeg,image/png,image/webp"
-            style={{ display: 'none' }}
-            aria-hidden="true"
-          />
-          <div
-            className={styles.uploadZone}
-            role="button"
-            tabIndex={0}
-            aria-label="Upload handicraft photo for visual matching"
-            onClick={() => fileInputRef.current?.click()}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                fileInputRef.current?.click();
-              }
-            }}
-          >
-            <UploadCloud size={44} className={styles.uploadIcon} aria-hidden="true" />
-            <div className={styles.uploadPrompt}>Drag and drop a handicraft photo, or tap to choose</div>
-            <div className={styles.uploadSub}>Supports JPEG, PNG, or WebP up to 8MB</div>
-          </div>
-
-          {/* Sample Selectors */}
-          <div>
-            <div className={styles.sampleTitle}>Or test with verified dataset samples:</div>
-            <div className={styles.sampleChips}>
-              {SAMPLE_QUERIES.map((sample) => {
-                const isSelected = selectedSample === sample.query;
-                let chipClass = styles.sampleChip;
-                if (sample.isOod) {
-                  chipClass = `${styles.sampleChip} ${styles.oodChip} ${isSelected ? styles.activeOodChip : ''}`;
-                } else if (isSelected) {
-                  chipClass = `${styles.sampleChip} ${styles.activeChip}`;
-                }
-
-                return (
-                  <button
-                    key={sample.query}
-                    type="button"
-                    className={chipClass}
-                    onClick={() => handleSelectSample(sample.query)}
-                  >
-                    {sample.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Inference Output Area */}
-          <section className={styles.resultSection} aria-live="polite">
-            {isSearching ? (
-              <div style={{ textAlign: 'center', padding: '3rem 0', color: 'var(--color-text-muted)' }}>
-                Analyzing weave structure, motif density, and surface reflection...
+              <div
+                className={styles.dropzone}
+                onClick={() => fileInputRef.current?.click()}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') fileInputRef.current?.click();
+                }}
+              >
+                <UploadCloud size={36} style={{ color: 'var(--color-primary)' }} aria-hidden="true" />
+                <p className={styles.dropzoneText}>
+                  <strong>Click to upload an image</strong> (JPEG, PNG, or WebP up to 5 MB)
+                </p>
+                <span style={{ fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)' }}>
+                  Analyzed using OpenCLIP ViT-B-32 vision embeddings &amp; FAISS cosine similarity
+                </span>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={(e) => void handleFileUpload(e)}
+                  style={{ display: 'none' }}
+                />
               </div>
-            ) : currentResult.status === 'unsupported_or_inconclusive' ? (
-              <div className={styles.rejectionCard}>
-                <div className={styles.rejectionTitle}>
-                  <ShieldAlert size={22} aria-hidden="true" />
-                  Inconclusive / Out-of-Distribution Image
+
+              {previewUrl && (
+                <div style={{ marginTop: 16 }}>
+                  <p style={{ fontSize: '0.85rem', color: 'var(--color-text-secondary)', marginBottom: 6 }}>
+                    Selected image: <strong>{selectedFileName}</strong>
+                  </p>
+                  <img
+                    src={previewUrl}
+                    alt={selectedFileName ?? 'Uploaded craft preview'}
+                    style={{
+                      width: '100%',
+                      maxHeight: 220,
+                      objectFit: 'contain',
+                      borderRadius: 10,
+                      border: '1px solid #e5e7eb',
+                      background: '#fafafa',
+                    }}
+                  />
                 </div>
-                <p className={styles.rejectionText}>{currentResult.rejectionReason}</p>
-                <div className={styles.disclaimerBox}>
-                  <strong>Truth in Provenance Principle:</strong> CraftSure AI will never fabricate a craft
-                  match or falsely attribute an unverified item. When confidence falls below our calibrated
-                  threshold, we report an honest inconclusive result.
+              )}
+            </section>
+
+            <section className={styles.resultsPanel} aria-label="Visual Analysis Results">
+              <h2 className={styles.panelTitle}>2. Visual Similarity Analysis</h2>
+
+              {isSearching ? (
+                <div className={styles.loadingState} role="status">
+                  Computing CLIP visual embedding and searching FAISS craft index...
                 </div>
-              </div>
-            ) : (
-              <div className={styles.matchCard}>
-                <div className={styles.matchHeader}>
-                  <div>
-                    <span style={{ fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)' }}>
-                      Identified Traditional Craft Form
-                    </span>
-                    <h2 className={styles.matchTitle}>{currentResult.craftName}</h2>
-                    <div style={{ display: 'flex', gap: 'var(--space-2)', marginTop: 'var(--space-2)' }}>
-                      <Badge variant="district">Origin: {currentResult.district}</Badge>
-                      <Badge variant="gi">ODOP & GI Sourced</Badge>
+              ) : errorMessage ? (
+                <div
+                  role="alert"
+                  style={{
+                    padding: 16,
+                    borderRadius: 10,
+                    background: '#fef2f2',
+                    border: '1px solid #fecaca',
+                    color: '#b91c1c',
+                    display: 'grid',
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <AlertTriangle size={18} />
+                    <span>{errorMessage}</span>
+                  </div>
+                  {lastPayload && (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => void runVisualSearch(lastPayload)}
+                        style={{
+                          padding: '6px 14px',
+                          borderRadius: 6,
+                          border: '1px solid #b91c1c',
+                          background: '#fff',
+                          color: '#b91c1c',
+                          cursor: 'pointer',
+                          fontWeight: 600,
+                        }}
+                      >
+                        Retry Analysis
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : !result ? (
+                <div style={{ padding: '2rem 0', color: 'var(--color-text-secondary)' }}>
+                  Upload a craft image on the left to identify likely craft traditions, regions, and
+                  visually similar marketplace items.
+                </div>
+              ) : result.status === 'unsupported_or_inconclusive' || !topMatch ? (
+                <div className={styles.rejectionCard} role="status">
+                  <ShieldAlert size={32} style={{ color: '#b45309' }} aria-hidden="true" />
+                  <h3 style={{ margin: '8px 0 4px', color: '#92400e' }}>
+                    Unsupported Craft or Inconclusive Match
+                  </h3>
+                  <p style={{ fontSize: 'var(--font-size-sm)', color: '#78350f', margin: '0 0 12px' }}>
+                    The uploaded image did not exceed our out-of-distribution similarity threshold for
+                    indexed Uttar Pradesh traditional crafts.
+                  </p>
+                  <Badge variant="status">
+                    Calibrated Confidence: {Math.round(result.calibratedConfidence * 100)}% (Below
+                    Threshold)
+                  </Badge>
+                </div>
+              ) : (
+                <div className={styles.matchResult}>
+                  <div className={styles.confidenceHeader}>
+                    <div>
+                      <span className={styles.matchLabel}>Top Visual Craft Match</span>
+                      <h3 className={styles.matchedCraftName}>{topMatch.craftName}</h3>
+                      <p style={{ fontSize: 'var(--font-size-xs)', color: 'var(--color-text-secondary)' }}>
+                        Primary Region: <strong>{topMatch.primaryDistrictName}, UP</strong>
+                      </p>
+                    </div>
+                    <div className={styles.confidenceBadge}>
+                      <span className={styles.confidenceValue}>
+                        {Math.round(result.calibratedConfidence * 100)}%
+                      </span>
+                      <span className={styles.confidenceSub}>Calibrated Score</span>
                     </div>
                   </div>
 
-                  <div className={styles.confidenceBadge}>
-                    <Sparkles size={14} aria-hidden="true" />
-                    Calibrated Match: {Math.round(currentResult.confidence * 100)}%
-                  </div>
-                </div>
-
-                <div style={{ marginBottom: 'var(--space-4)' }}>
-                  <span style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: 'var(--color-text-muted)', display: 'block', marginBottom: 'var(--space-2)' }}>
-                    Detected Visual Techniques:
-                  </span>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-2)' }}>
-                    {currentResult.techniques.map((tech) => (
-                      <Badge key={tech} variant="technique">
-                        {tech}
-                      </Badge>
-                    ))}
-                  </div>
-                </div>
-
-                <div className={styles.disclaimerBox}>
-                  <strong>Statutory Notice:</strong> Visual similarity indicates stylistic and textural match
-                  only. Authentic GI rights require verified artisan registration.
-                </div>
-
-                {/* Direct Verified Product Recommendation */}
-                {matchedProduct && (
-                  <div style={{ marginTop: 'var(--space-6)', paddingTop: 'var(--space-6)', borderTop: '1px solid var(--color-border)' }}>
-                    <span style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--color-text-muted)', display: 'block', marginBottom: 'var(--space-3)' }}>
-                      Verified Artisan Listing for this Craft
-                    </span>
-
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 'var(--space-4)' }}>
-                      <div>
-                        <div style={{ fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)' }}>
-                          {matchedProduct.artisanShopName}
-                        </div>
-                        <Link
-                          href={`/products/${matchedProduct.id}`}
-                          style={{ fontSize: 'var(--font-size-base)', fontWeight: 600, color: 'var(--color-text-primary)', textDecoration: 'none' }}
-                        >
-                          {matchedProduct.title}
-                        </Link>
-                        <div style={{ fontSize: 'var(--font-size-sm)', fontWeight: 700, color: 'var(--color-primary)', marginTop: 2 }}>
-                          {formatPaise(matchedProduct.priceInPaise)}
-                        </div>
-                      </div>
-
-                      <div style={{ display: 'flex', gap: 'var(--space-3)' }}>
-                        <Link
-                          href={`/products/${matchedProduct.id}`}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 'var(--space-1)',
-                            background: 'var(--color-primary)',
-                            color: '#fff',
-                            padding: '0.6rem 1.2rem',
-                            borderRadius: 'var(--radius-md)',
-                            fontSize: 'var(--font-size-xs)',
-                            fontWeight: 600,
-                            textDecoration: 'none',
-                          }}
-                        >
-                          View Provenance & Buy <ArrowRight size={14} aria-hidden="true" />
-                        </Link>
+                  {result.topMatches.length > 1 && (
+                    <div style={{ marginBottom: 14 }}>
+                      <span className={styles.matchLabel}>Other Candidate Crafts:</span>
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+                        {result.topMatches.slice(1).map((alt) => (
+                          <Link
+                            key={alt.craftSlug}
+                            href={`/crafts/${alt.craftSlug}`}
+                            style={{ textDecoration: 'none' }}
+                          >
+                            <Badge variant="category">
+                              {alt.craftName} ({Math.round(alt.visualSimilarityScore * 100)}%)
+                            </Badge>
+                          </Link>
+                        ))}
                       </div>
                     </div>
+                  )}
+
+                  <div className={styles.techniquesBox}>
+                    <span className={styles.matchLabel}>Associated Traditional Techniques:</span>
+                    <div className={styles.techniqueTags}>
+                      {topMatch.detectedTechniques.map((t) => (
+                        <Badge key={t} variant="category">
+                          {t}
+                        </Badge>
+                      ))}
+                    </div>
                   </div>
-                )}
-              </div>
-            )}
-          </section>
+
+                  {result.matchedProducts.length > 0 && (
+                    <div className={styles.matchedProductBox}>
+                      <span className={styles.matchLabel}>Matching Marketplace Listings:</span>
+                      <div style={{ display: 'grid', gap: 10, marginTop: 8 }}>
+                        {result.matchedProducts.slice(0, 3).map((product) => (
+                          <div key={product.id} className={styles.productCard}>
+                            <div className={styles.productDetails}>
+                              <h4 className={styles.productTitle}>{product.title}</h4>
+                              <p className={styles.productPrice}>
+                                {formatPaise(product.priceInPaise)} &bull;{' '}
+                                {product.originDistrict ?? topMatch.primaryDistrictName}
+                              </p>
+                              <Link
+                                href={`/products/${product.id}`}
+                                className={styles.viewProductLink}
+                              >
+                                View Product <ArrowRight size={14} aria-hidden="true" />
+                              </Link>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div style={{ marginTop: 14 }}>
+                    <Link
+                      href={`/browse?craft=${encodeURIComponent(topMatch.craftSlug)}`}
+                      className={styles.viewProductLink}
+                    >
+                      Explore all {topMatch.craftName} listings <ArrowRight size={14} />
+                    </Link>
+                  </div>
+
+                  <div className={styles.disclaimerBox}>
+                    <Info size={16} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                    <p>{result.disclaimer}</p>
+                  </div>
+                </div>
+              )}
+            </section>
+          </div>
         </div>
       </main>
     </>
   );
 }
-
