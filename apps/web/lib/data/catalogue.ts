@@ -790,7 +790,7 @@ export const PRODUCTS: Product[] = [
       {
         id: 'img-chikan-01',
         productId: 'prod-chikankari-kurta-01',
-        url: 'https://images.unsplash.com/photo-1610030469983-98e550d6193c?auto=format&fit=crop&w=800&q=80',
+       url: '/images/products/chikankari-kurta.jpg',
         altText: 'Fine white shadow work embroidery on soft mulmul cotton kurta',
         isPrimary: true,
         displayOrder: 0,
@@ -829,7 +829,7 @@ export const PRODUCTS: Product[] = [
       {
         id: 'img-banarasi-01',
         productId: 'prod-banarasi-saree-01',
-        url: 'https://images.unsplash.com/photo-1617627143750-d86bc21e42bb?auto=format&fit=crop&w=800&q=80',
+        url: '/images/products/banarasi-saree.jpg',
         altText: 'Deep crimson Banarasi silk saree with intricate golden zari motifs',
         isPrimary: true,
         displayOrder: 0,
@@ -867,7 +867,7 @@ export const PRODUCTS: Product[] = [
       {
         id: 'img-brass-01',
         productId: 'prod-moradabad-brass-vase-01',
-        url: 'https://images.unsplash.com/photo-1578749556568-bc2c40e68b61?auto=format&fit=crop&w=800&q=80',
+        url: '/images/products/moradabad-brass-urn.jpg',
         altText: 'Antique finish engraved brass urn with intricate floral scrollwork',
         isPrimary: true,
         displayOrder: 0,
@@ -905,7 +905,7 @@ export const PRODUCTS: Product[] = [
       {
         id: 'img-terracotta-01',
         productId: 'prod-gorakhpur-terracotta-elephant-01',
-        url: 'https://images.unsplash.com/photo-1565193566173-7a0ee3dbe261?auto=format&fit=crop&w=800&q=80',
+        url: '/images/products/terracotta-elephant.jpg',
         altText: 'Natural red earthen terracotta elephant adorned with ornate clay bells',
         isPrimary: true,
         displayOrder: 0,
@@ -943,7 +943,7 @@ export const PRODUCTS: Product[] = [
       {
         id: 'img-screen-01',
         productId: 'prod-saharanpur-wood-screen-01',
-        url: 'https://images.unsplash.com/photo-1538688525198-9b88f6f53126?auto=format&fit=crop&w=800&q=80',
+        url: '/images/products/saharanpur-screen.jpg',
         altText: 'Intricate floral lattice cutwork in polished dark Sheesham wood screen',
         isPrimary: true,
         displayOrder: 0,
