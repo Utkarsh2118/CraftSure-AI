@@ -9,17 +9,8 @@ import styles from './Header.module.css';
 
 export function Header() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const { user, profile, artisanProfile, signOut } = useAuth();
 
-  const isAdmin =
-    profile?.role === 'store_admin' ||
-    profile?.role === 'platform_admin';
-
-  const isApprovedArtisan =
-    profile?.role === 'artisan' &&
-    artisanProfile?.approvalStatus === 'approved';
-
-  const showApplyLink = !isAdmin && !isApprovedArtisan;
+  const { user, profile, signOut } = useAuth();
 
   const displayName =
     profile?.displayName?.split(' ')[0] ??
@@ -28,6 +19,8 @@ export function Header() {
     'Account';
 
   const isSignedIn = !!profile || !!user;
+
+  const closeMobileMenu = () => setMobileMenuOpen(false);
 
   return (
     <header className={styles.header} role="banner">
@@ -59,17 +52,13 @@ export function Header() {
             Crafts
           </Link>
 
-          {isApprovedArtisan && (
-            <Link href="/artisan/dashboard" className={styles.navLink}>
-              Artisan Studio
-            </Link>
-          )}
+          <Link href="/artisan/dashboard" className={styles.navLink}>
+            Artisan Studio
+          </Link>
 
-          {showApplyLink && (
-            <Link href="/artisan/apply" className={styles.navLink}>
-              Sell with Us
-            </Link>
-          )}
+          <Link href="/artisan/apply" className={styles.navLink}>
+            Sell with Us
+          </Link>
 
           <Link href="/about" className={styles.navLink}>
             About
@@ -102,12 +91,10 @@ export function Header() {
             <ShoppingBag size={20} aria-hidden="true" />
           </Link>
 
-   {/* Admin Button - Next to Sign In */}
-{isAdmin && (
-  <Link href="/admin" className={styles.adminLink}>
-    Admin Console
-  </Link>
-)}
+          {/* Admin Console - Visible to Everyone */}
+          <Link href="/admin" className={styles.adminLink}>
+            Admin Console
+          </Link>
 
           {isSignedIn ? (
             <div className={styles.userProfile}>
@@ -152,7 +139,7 @@ export function Header() {
           <Link
             href="/browse"
             className={styles.navLink}
-            onClick={() => setMobileMenuOpen(false)}
+            onClick={closeMobileMenu}
           >
             Browse
           </Link>
@@ -160,7 +147,7 @@ export function Header() {
           <Link
             href="/districts"
             className={styles.navLink}
-            onClick={() => setMobileMenuOpen(false)}
+            onClick={closeMobileMenu}
           >
             Districts
           </Link>
@@ -168,35 +155,31 @@ export function Header() {
           <Link
             href="/crafts"
             className={styles.navLink}
-            onClick={() => setMobileMenuOpen(false)}
+            onClick={closeMobileMenu}
           >
             Crafts
           </Link>
 
-          {isApprovedArtisan && (
-            <Link
-              href="/artisan/dashboard"
-              className={styles.navLink}
-              onClick={() => setMobileMenuOpen(false)}
-            >
-              Artisan Studio
-            </Link>
-          )}
+          <Link
+            href="/artisan/dashboard"
+            className={styles.navLink}
+            onClick={closeMobileMenu}
+          >
+            Artisan Studio
+          </Link>
 
-          {showApplyLink && (
-            <Link
-              href="/artisan/apply"
-              className={styles.navLink}
-              onClick={() => setMobileMenuOpen(false)}
-            >
-              Sell with Us
-            </Link>
-          )}
+          <Link
+            href="/artisan/apply"
+            className={styles.navLink}
+            onClick={closeMobileMenu}
+          >
+            Sell with Us
+          </Link>
 
           <Link
             href="/about"
             className={styles.navLink}
-            onClick={() => setMobileMenuOpen(false)}
+            onClick={closeMobileMenu}
           >
             About
           </Link>
@@ -204,16 +187,16 @@ export function Header() {
           <Link
             href="/admin"
             className={styles.adminLink}
-            onClick={() => setMobileMenuOpen(false)}
+            onClick={closeMobileMenu}
           >
-            Admin
+            Admin Console
           </Link>
 
           {!isSignedIn ? (
             <Link
               href="/auth/sign-in"
               className={styles.signIn}
-              onClick={() => setMobileMenuOpen(false)}
+              onClick={closeMobileMenu}
             >
               Sign in
             </Link>
@@ -222,7 +205,7 @@ export function Header() {
               type="button"
               className={styles.signOutBtn}
               onClick={() => {
-                setMobileMenuOpen(false);
+                closeMobileMenu();
                 void signOut();
               }}
             >
@@ -234,5 +217,3 @@ export function Header() {
     </header>
   );
 }
-
-
