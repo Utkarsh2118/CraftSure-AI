@@ -275,5 +275,23 @@ describe('API App Endpoints and Middleware', () => {
       expect(res.body.data.topMatches).toHaveLength(0);
       fetchSpy.mockRestore();
     });
+
+    it('configures a 45,000 ms upstream timeout and returns 504 AI_SERVICE_TIMEOUT on AbortError', async () => {
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+      const abortErr = new Error('The operation was aborted');
+      abortErr.name = 'AbortError';
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(abortErr);
+
+      const res = await request(app)
+        .post('/api/ai/visual-search')
+        .send({ imageBase64: validPngBase64, mimeType: 'image/png' });
+
+      expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 45000);
+      expect(res.status).toBe(504);
+      expect(res.body.ok).toBe(false);
+      expect(res.body.error.code).toBe('AI_SERVICE_TIMEOUT');
+      fetchSpy.mockRestore();
+      setTimeoutSpy.mockRestore();
+    });
   });
 });

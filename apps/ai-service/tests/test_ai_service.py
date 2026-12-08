@@ -108,3 +108,26 @@ def test_predict_returns_503_when_model_weights_unavailable():
         )
         assert resp.status_code == 503
         assert "weights missing" in resp.json()["detail"]
+
+
+def test_lifespan_warms_up_model_on_startup():
+    with patch.object(engine, "ensure_loaded", return_value=None) as mock_load:
+        with TestClient(app) as tc:
+            resp = tc.get("/health")
+            assert resp.status_code == 200
+        mock_load.assert_called_once()
+
+
+def test_lifespan_handles_warmup_failure_and_health_reports_degraded():
+    with patch.object(engine, "ensure_loaded", side_effect=ModelUnavailableError("offline weights missing")):
+        with patch.object(engine, "_model", None), patch.object(engine, "_craft_index", None), patch.object(
+            engine, "_load_error", "offline weights missing"
+        ):
+            with TestClient(app) as tc:
+                resp = tc.get("/health")
+                assert resp.status_code == 200
+                body = resp.json()
+                assert body["status"] == "degraded"
+                assert body["ready"] is False
+                assert body["modelLoaded"] is False
+                assert body["loadError"] == "offline weights missing"

@@ -49,10 +49,14 @@ export class ApiClientError extends Error {
  */
 async function fetchAuthenticated<T>(
   url: string,
-  options?: RequestInit & { token?: string | undefined },
+  options?: RequestInit & {
+    token?: string | undefined;
+    timeoutMs?: number | undefined;
+    timeoutMessage?: string | undefined;
+  },
 ): Promise<T> {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 8000);
+  const timeoutId = setTimeout(() => controller.abort(), options?.timeoutMs ?? 8000);
 
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -76,7 +80,8 @@ async function fetchAuthenticated<T>(
     if (err instanceof Error && err.name === 'AbortError') {
       throw new ApiClientError(
         504,
-        'Authentication or API verification request timed out. Please try again.',
+        options?.timeoutMessage ??
+          'Authentication or API verification request timed out. Please try again.',
         'TIMEOUT_ERROR',
       );
     }
@@ -678,6 +683,8 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      timeoutMs: 55_000,
+      timeoutMessage: 'Visual craft analysis timed out. Please try again.',
     });
   },
 };
