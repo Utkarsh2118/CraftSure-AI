@@ -581,4 +581,41 @@ describe('Web API Client (apps/web/lib/api/client)', () => {
       expect(login.user.role).toBe('store_admin');
     });
   });
+
+  describe('AI Visual Search Client Integration', () => {
+    it('configures a 55,000 ms timeout for visualSearch without altering global fetchAuthenticated timeout', async () => {
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          data: {
+            status: 'similarity_match',
+            calibratedConfidence: 0.85,
+            topMatches: [],
+            matchedProducts: [],
+            disclaimer: 'Visual similarity indicates stylistic match only.',
+          },
+        }),
+      } as Response);
+
+      await api.visualSearch({ imageBase64: 'data:image/png;base64,AAAA', mimeType: 'image/png' });
+
+      expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 55000);
+    });
+
+    it('throws ApiClientError with visual-search timeout message when visualSearch aborts', async () => {
+      const abortErr = new Error('Aborted');
+      abortErr.name = 'AbortError';
+      vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(abortErr);
+
+      await expect(
+        api.visualSearch({ imageBase64: 'data:image/png;base64,AAAA', mimeType: 'image/png' }),
+      ).rejects.toMatchObject({
+        status: 504,
+        code: 'TIMEOUT_ERROR',
+        message: 'Visual craft analysis timed out. Please try again.',
+      });
+    });
+  });
 });

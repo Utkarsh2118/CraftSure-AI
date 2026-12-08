@@ -126,7 +126,7 @@ aiRouter.post('/visual-search', async (req: Request, res: Response) => {
 
   const aiUrl = getAiServiceUrl();
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  const timeout = setTimeout(() => controller.abort(), 45_000);
 
   let aiData: AiServicePredictResponse;
   try {
@@ -173,6 +173,16 @@ aiRouter.post('/visual-search', async (req: Request, res: Response) => {
     aiData = (await aiResp.json()) as AiServicePredictResponse;
   } catch (err) {
     clearTimeout(timeout);
+    if (err instanceof Error && err.name === 'AbortError') {
+      res.status(504).json({
+        ok: false,
+        error: {
+          code: 'AI_SERVICE_TIMEOUT',
+          message: 'AI visual inference service timed out. Please try again.',
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
     res.status(503).json({
       ok: false,
       error: {
