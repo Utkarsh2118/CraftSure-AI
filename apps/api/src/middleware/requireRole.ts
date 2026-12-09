@@ -47,3 +47,37 @@ export function requireRole(minimumRole: UserRole) {
     next();
   };
 }
+
+/**
+ * Middleware that enforces exact role membership (does NOT treat higher-rank roles
+ * such as artisan or admin as buyers).
+ */
+export function requireExactRole(...allowedRoles: UserRole[]) {
+  const allowed = new Set<UserRole>(allowedRoles);
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const user = (req as Request & { user?: { role: UserRole } }).user;
+
+    if (!user) {
+      const body: ApiResponse<never> = {
+        ok: false,
+        error: { code: 'UNAUTHORIZED', message: 'You must be signed in to access this resource.' },
+      };
+      res.status(401).json(body);
+      return;
+    }
+
+    if (!allowed.has(user.role)) {
+      const body: ApiResponse<never> = {
+        ok: false,
+        error: {
+          code: 'FORBIDDEN',
+          message: 'Only verified buyer accounts can perform shopping and checkout actions.',
+        },
+      };
+      res.status(403).json(body);
+      return;
+    }
+
+    next();
+  };
+}

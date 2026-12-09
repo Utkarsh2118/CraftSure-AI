@@ -3,6 +3,7 @@ import request from 'supertest';
 import crypto from 'crypto';
 import { createApp } from '../../app';
 import { db } from '../../database';
+import * as supabaseLib from '../../lib/supabase';
 import { ordersMap } from '../orders/orders.router';
 import { razorpayClient } from './payments.service';
 import { env } from '../../config/env';
@@ -57,6 +58,7 @@ describe('Payments API Routes (/api/payments)', () => {
     it('creates a Razorpay order with server-calculated price and returns 201', async () => {
       const res = await request(app)
         .post('/api/payments/create-order')
+        .set('Authorization', 'Bearer demo-buyer')
         .send({
           buyerName: 'Ananya Sharma',
           buyerEmail: 'ananya@example.com',
@@ -93,6 +95,7 @@ describe('Payments API Routes (/api/payments)', () => {
     it('correctly calculates delivery fee for subtotal below ₹2,000 threshold', async () => {
       const res = await request(app)
         .post('/api/payments/create-order')
+        .set('Authorization', 'Bearer demo-buyer')
         .send({
           buyerName: 'Ravi Kumar',
           buyerEmail: 'ravi@example.com',
@@ -120,6 +123,7 @@ describe('Payments API Routes (/api/payments)', () => {
     it('rejects order with invalid or non-existent product ID', async () => {
       const res = await request(app)
         .post('/api/payments/create-order')
+        .set('Authorization', 'Bearer demo-buyer')
         .send({
           buyerName: 'Test Buyer',
           buyerEmail: 'buyer@example.com',
@@ -146,6 +150,7 @@ describe('Payments API Routes (/api/payments)', () => {
     it('rejects order with invalid quantity or empty line items', async () => {
       const res = await request(app)
         .post('/api/payments/create-order')
+        .set('Authorization', 'Bearer demo-buyer')
         .send({
           buyerName: 'Test Buyer',
           buyerEmail: 'buyer@example.com',
@@ -169,6 +174,7 @@ describe('Payments API Routes (/api/payments)', () => {
       // 1. Create order
       const createRes = await request(app)
         .post('/api/payments/create-order')
+        .set('Authorization', 'Bearer demo-buyer')
         .send({
           buyerName: 'Pooja Verma',
           buyerEmail: 'pooja@example.com',
@@ -195,6 +201,7 @@ describe('Payments API Routes (/api/payments)', () => {
       // 3. Verify
       const verifyRes = await request(app)
         .post('/api/payments/verify')
+        .set('Authorization', 'Bearer demo-buyer')
         .send({
           orderId,
           razorpayOrderId,
@@ -219,6 +226,7 @@ describe('Payments API Routes (/api/payments)', () => {
     it('rejects invalid payment signature with 400 and preserves pending order status', async () => {
       const createRes = await request(app)
         .post('/api/payments/create-order')
+        .set('Authorization', 'Bearer demo-buyer')
         .send({
           buyerName: 'Pooja Verma',
           buyerEmail: 'pooja@example.com',
@@ -236,6 +244,7 @@ describe('Payments API Routes (/api/payments)', () => {
 
       const verifyRes = await request(app)
         .post('/api/payments/verify')
+        .set('Authorization', 'Bearer demo-buyer')
         .send({
           orderId,
           razorpayOrderId,
@@ -256,6 +265,7 @@ describe('Payments API Routes (/api/payments)', () => {
     it('handles idempotent verification requests gracefully without failing', async () => {
       const createRes = await request(app)
         .post('/api/payments/create-order')
+        .set('Authorization', 'Bearer demo-buyer')
         .send({
           buyerName: 'Pooja Verma',
           buyerEmail: 'pooja@example.com',
@@ -278,7 +288,10 @@ describe('Payments API Routes (/api/payments)', () => {
         .digest('hex');
 
       // First verification
-      await request(app).post('/api/payments/verify').send({
+      await request(app)
+        .post('/api/payments/verify')
+        .set('Authorization', 'Bearer demo-buyer')
+        .send({
         orderId,
         razorpayOrderId,
         razorpayPaymentId,
@@ -286,7 +299,10 @@ describe('Payments API Routes (/api/payments)', () => {
       });
 
       // Second identical verification
-      const secondRes = await request(app).post('/api/payments/verify').send({
+      const secondRes = await request(app)
+        .post('/api/payments/verify')
+        .set('Authorization', 'Bearer demo-buyer')
+        .send({
         orderId,
         razorpayOrderId,
         razorpayPaymentId,
@@ -301,6 +317,7 @@ describe('Payments API Routes (/api/payments)', () => {
     it('rejects mismatched razorpayOrderId with 400 ORDER_MISMATCH even when signature is valid for another order', async () => {
       const targetOrderRes = await request(app)
         .post('/api/payments/create-order')
+        .set('Authorization', 'Bearer demo-buyer')
         .send({
           buyerName: 'Expensive Buyer',
           buyerEmail: 'expensive@example.com',
@@ -316,6 +333,7 @@ describe('Payments API Routes (/api/payments)', () => {
 
       const cheapOrderRes = await request(app)
         .post('/api/payments/create-order')
+        .set('Authorization', 'Bearer demo-buyer')
         .send({
           buyerName: 'Cheap Buyer',
           buyerEmail: 'cheap@example.com',
@@ -338,7 +356,10 @@ describe('Payments API Routes (/api/payments)', () => {
         .update(`${cheapRazorpayOrderId}|${razorpayPaymentId}`)
         .digest('hex');
 
-      const verifyRes = await request(app).post('/api/payments/verify').send({
+      const verifyRes = await request(app)
+        .post('/api/payments/verify')
+        .set('Authorization', 'Bearer demo-buyer')
+        .send({
         orderId: targetOrderId,
         razorpayOrderId: cheapRazorpayOrderId,
         razorpayPaymentId,
@@ -358,7 +379,7 @@ describe('Payments API Routes (/api/payments)', () => {
       const orderId = 'CS-UP-2026-999111';
       ordersMap.set(orderId, {
         id: orderId,
-        buyerId: 'guest-buyer',
+        buyerId: 'user-buyer-01',
         lineItems: [],
         status: 'pending',
         paymentMethod: 'cod',
@@ -383,7 +404,10 @@ describe('Payments API Routes (/api/payments)', () => {
         .update(`${razorpayOrderId}|${razorpayPaymentId}`)
         .digest('hex');
 
-      const verifyRes = await request(app).post('/api/payments/verify').send({
+      const verifyRes = await request(app)
+        .post('/api/payments/verify')
+        .set('Authorization', 'Bearer demo-buyer')
+        .send({
         orderId,
         razorpayOrderId,
         razorpayPaymentId,
@@ -395,6 +419,90 @@ describe('Payments API Routes (/api/payments)', () => {
       expect(verifyRes.body.error.code).toBe('ORDER_MISMATCH');
       expect(ordersMap.get(orderId)?.paymentStatus).toBe('pending');
     });
+
+    it('rejects payment verification when another buyer attempts to verify the order (403 FORBIDDEN)', async () => {
+      const createRes = await request(app)
+        .post('/api/payments/create-order')
+        .set('Authorization', 'Bearer demo-buyer')
+        .send({
+          buyerName: 'Owner Buyer',
+          buyerEmail: 'owner@example.com',
+          buyerPhone: '9876543210',
+          shippingAddress: {
+            line1: '14, Civil Lines',
+            city: 'Prayagraj',
+            state: 'Uttar Pradesh',
+            pincode: '211001',
+          },
+          lineItems: [{ productId: 'prod-chikankari-kurta-01', quantity: 1 }],
+        });
+
+      const { orderId, razorpayOrderId } = createRes.body.data;
+      const razorpayPaymentId = 'pay_other_buyer_001';
+      const secret = env.RAZORPAY_KEY_SECRET || 'test_secret_12345';
+      const validSignature = crypto
+        .createHmac('sha256', secret)
+        .update(`${razorpayOrderId}|${razorpayPaymentId}`)
+        .digest('hex');
+
+      // Authenticate as a different buyer (user-buyer-02)
+      vi.spyOn(supabaseLib, 'verifySupabaseToken').mockResolvedValueOnce({
+        user: {
+          id: 'user-buyer-02',
+          email: 'other-buyer@example.com',
+          user_metadata: { full_name: 'Other Buyer' },
+        } as unknown as NonNullable<Awaited<ReturnType<typeof supabaseLib.verifySupabaseToken>>['user']>,
+        error: null,
+      });
+      vi.spyOn(db, 'select').mockImplementationOnce((() => ({
+        from: vi.fn().mockImplementation(() => ({
+          where: vi.fn().mockResolvedValueOnce([
+            {
+              id: 'user-buyer-02',
+              email: 'other-buyer@example.com',
+              role: 'buyer',
+              displayName: 'Other Buyer',
+            },
+          ]),
+        })),
+      })) as unknown as typeof db.select);
+
+      const verifyRes = await request(app)
+        .post('/api/payments/verify')
+        .set('Authorization', 'Bearer supa-other-buyer-token')
+        .send({
+          orderId,
+          razorpayOrderId,
+          razorpayPaymentId,
+          razorpaySignature: validSignature,
+        });
+
+      expect(verifyRes.status).toBe(403);
+      expect(verifyRes.body.ok).toBe(false);
+      expect(verifyRes.body.error.code).toBe('FORBIDDEN');
+
+      // Rejected request must not mutate order or payment state
+      const preserved = ordersMap.get(orderId);
+      expect(preserved?.status).toBe('pending');
+      expect(preserved?.paymentStatus).toBe('pending');
+      expect(preserved?.razorpayPaymentId).toBeUndefined();
+    });
+
+    it('returns 404 ORDER_NOT_FOUND when verifying payment for a non-existent order', async () => {
+      const verifyRes = await request(app)
+        .post('/api/payments/verify')
+        .set('Authorization', 'Bearer demo-buyer')
+        .send({
+          orderId: 'CS-UP-2026-000000',
+          razorpayOrderId: 'order_missing_001',
+          razorpayPaymentId: 'pay_missing_001',
+          razorpaySignature: 'sig_missing_001',
+        });
+
+      expect(verifyRes.status).toBe(404);
+      expect(verifyRes.body.ok).toBe(false);
+      expect(verifyRes.body.error.code).toBe('ORDER_NOT_FOUND');
+    });
   });
 
   describe('POST /api/payments/webhook', () => {
@@ -402,6 +510,7 @@ describe('Payments API Routes (/api/payments)', () => {
       // 1. Create order
       const createRes = await request(app)
         .post('/api/payments/create-order')
+        .set('Authorization', 'Bearer demo-buyer')
         .send({
           buyerName: 'Webhook Buyer',
           buyerEmail: 'webhook@example.com',
@@ -475,6 +584,7 @@ describe('Payments API Routes (/api/payments)', () => {
     it('fails closed with 503 when RAZORPAY_KEY_SECRET is missing outside test environment', async () => {
       const createRes = await request(app)
         .post('/api/payments/create-order')
+        .set('Authorization', 'Bearer demo-buyer')
         .send({
           buyerName: 'Pooja Verma',
           buyerEmail: 'pooja@example.com',
@@ -489,10 +599,37 @@ describe('Payments API Routes (/api/payments)', () => {
         });
 
       const { orderId, razorpayOrderId } = createRes.body.data;
+      const createdOrder = ordersMap.get(orderId);
+      if (createdOrder) {
+        ordersMap.set(orderId, { ...createdOrder, buyerId: 'supa-buyer-prod' });
+      }
       process.env['NODE_ENV'] = 'production';
       (env as { RAZORPAY_KEY_SECRET: string }).RAZORPAY_KEY_SECRET = '';
+      vi.spyOn(supabaseLib, 'verifySupabaseToken').mockResolvedValueOnce({
+        user: {
+          id: 'supa-buyer-prod',
+          email: 'pooja@example.com',
+          user_metadata: { full_name: 'Pooja Verma' },
+        } as unknown as NonNullable<Awaited<ReturnType<typeof supabaseLib.verifySupabaseToken>>['user']>,
+        error: null,
+      });
+      vi.spyOn(db, 'select').mockImplementationOnce((() => ({
+        from: vi.fn().mockImplementation(() => ({
+          where: vi.fn().mockResolvedValueOnce([
+            {
+              id: 'supa-buyer-prod',
+              email: 'pooja@example.com',
+              role: 'buyer',
+              displayName: 'Pooja Verma',
+            },
+          ]),
+        })),
+      })) as unknown as typeof db.select);
 
-      const verifyRes = await request(app).post('/api/payments/verify').send({
+      const verifyRes = await request(app)
+        .post('/api/payments/verify')
+        .set('Authorization', 'Bearer real-prod-jwt')
+        .send({
         orderId,
         razorpayOrderId,
         razorpayPaymentId: 'pay_test_123',
@@ -521,6 +658,7 @@ describe('Payments API Routes (/api/payments)', () => {
     it('returns HTTP 500 when webhook database update fails outside test environment', async () => {
       const createRes = await request(app)
         .post('/api/payments/create-order')
+        .set('Authorization', 'Bearer demo-buyer')
         .send({
           buyerName: 'Webhook DB Fail Buyer',
           buyerEmail: 'webhook-dbfail@example.com',
@@ -635,6 +773,55 @@ describe('Payments API Routes (/api/payments)', () => {
 
       expect(duplicateRes.status).toBe(200);
       expect(duplicateRes.body.data.reason).toContain('Order already failed');
+    });
+  });
+
+  describe('Buyer-Only Auth & RBAC Enforcement', () => {
+    it('rejects unauthenticated and non-buyer payment order/verification requests', async () => {
+      const payload = {
+        buyerName: 'Ananya Sharma',
+        buyerEmail: 'ananya@example.com',
+        buyerPhone: '9876543210',
+        shippingAddress: {
+          line1: '14, Civil Lines',
+          city: 'Prayagraj',
+          state: 'Uttar Pradesh',
+          pincode: '211001',
+        },
+        lineItems: [{ productId: 'prod-chikankari-kurta-01', quantity: 1 }],
+      };
+
+      const guestCreate = await request(app).post('/api/payments/create-order').send(payload);
+      expect(guestCreate.status).toBe(401);
+
+      const guestVerify = await request(app).post('/api/payments/verify').send({
+        orderId: 'CS-UP-2026-123456',
+        razorpayOrderId: 'order_123',
+        razorpayPaymentId: 'pay_123',
+        razorpaySignature: 'sig_123',
+      });
+      expect(guestVerify.status).toBe(401);
+
+      for (const token of ['demo-artisan', 'demo-store-admin', 'demo-platform-admin']) {
+        const roleCreate = await request(app)
+          .post('/api/payments/create-order')
+          .set('Authorization', `Bearer ${token}`)
+          .send(payload);
+        expect(roleCreate.status).toBe(403);
+        expect(roleCreate.body.error.code).toBe('FORBIDDEN');
+
+        const roleVerify = await request(app)
+          .post('/api/payments/verify')
+          .set('Authorization', `Bearer ${token}`)
+          .send({
+            orderId: 'CS-UP-2026-123456',
+            razorpayOrderId: 'order_123',
+            razorpayPaymentId: 'pay_123',
+            razorpaySignature: 'sig_123',
+          });
+        expect(roleVerify.status).toBe(403);
+        expect(roleVerify.body.error.code).toBe('FORBIDDEN');
+      }
     });
   });
 });
