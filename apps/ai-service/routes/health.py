@@ -7,8 +7,16 @@ router = APIRouter(tags=["Health"])
 
 @router.get("/health")
 def health_check():
+    if engine.is_loaded:
+        status = "ok"
+    elif engine.load_error:
+        status = "degraded"
+    else:
+        status = "standby"
+
     return {
-        "status": "ok" if engine.is_loaded else "standby",
+        "status": status,
+        "ready": engine.is_loaded,
         "service": "craftsure-ai-inference",
         "version": "0.5.0",
         "modelLoaded": engine.is_loaded,

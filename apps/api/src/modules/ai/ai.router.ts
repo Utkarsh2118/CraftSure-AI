@@ -27,6 +27,10 @@ function getAiServiceUrl(): string {
   return process.env['AI_SERVICE_URL']?.trim().replace(/\/+$/, '') || 'http://localhost:8000';
 }
 
+function getAiServiceApiKey(): string {
+  return process.env['AI_SERVICE_API_KEY']?.trim() || '';
+}
+
 const visualSearchRequestSchema = z.object({
   imageBase64: z.string().min(16, 'An image is required for visual search.'),
   mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']).default('image/jpeg'),
@@ -124,9 +128,21 @@ aiRouter.post('/visual-search', async (req: Request, res: Response) => {
     return;
   }
 
+  const aiApiKey = getAiServiceApiKey();
+  if (!aiApiKey && process.env['NODE_ENV'] !== 'test') {
+    res.status(503).json({
+      ok: false,
+      error: {
+        code: 'AI_SERVICE_UNAVAILABLE',
+        message: 'AI inference service authentication is not configured.',
+      },
+    } satisfies ApiResponse<never>);
+    return;
+  }
+
   const aiUrl = getAiServiceUrl();
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  const timeout = setTimeout(() => controller.abort(), 45_000);
 
   let aiData: AiServicePredictResponse;
   try {
@@ -141,6 +157,7 @@ aiRouter.post('/visual-search', async (req: Request, res: Response) => {
 
     const aiResp = await fetch(`${aiUrl}/predict`, {
       method: 'POST',
+      ...(aiApiKey ? { headers: { 'X-Internal-API-Key': aiApiKey } } : {}),
       body: formData,
       signal: controller.signal,
     });
@@ -173,6 +190,16 @@ aiRouter.post('/visual-search', async (req: Request, res: Response) => {
     aiData = (await aiResp.json()) as AiServicePredictResponse;
   } catch (err) {
     clearTimeout(timeout);
+    if (err instanceof Error && err.name === 'AbortError') {
+      res.status(504).json({
+        ok: false,
+        error: {
+          code: 'AI_SERVICE_TIMEOUT',
+          message: 'AI visual inference service timed out. Please try again.',
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
     res.status(503).json({
       ok: false,
       error: {
@@ -327,12 +354,55 @@ aiRouter.post(
         })
         .filter((x): x is { productId: string; imageUrl: string } => x !== null);
 
+      const aiApiKey = getAiServiceApiKey();
+      if (!aiApiKey && process.env['NODE_ENV'] !== 'test') {
+        res.status(503).json({
+          ok: false,
+          error: {
+            code: 'AI_SERVICE_UNAVAILABLE',
+            message: 'AI inference service authentication is not configured.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
       const aiUrl = getAiServiceUrl();
-      const resp = await fetch(`${aiUrl}/index-products`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ items }),
-      });
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 45_000);
+
+      let resp: globalThis.Response;
+      try {
+        resp = await fetch(`${aiUrl}/index-products`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(aiApiKey ? { 'X-Internal-API-Key': aiApiKey } : {}),
+          },
+          body: JSON.stringify({ items }),
+          signal: controller.signal,
+        });
+      } catch (fetchErr) {
+        clearTimeout(timeout);
+        if (fetchErr instanceof Error && fetchErr.name === 'AbortError') {
+          res.status(504).json({
+            ok: false,
+            error: {
+              code: 'AI_SERVICE_TIMEOUT',
+              message: 'AI indexing service timed out. Please try again.',
+            },
+          } satisfies ApiResponse<never>);
+          return;
+        }
+        res.status(503).json({
+          ok: false,
+          error: {
+            code: 'AI_SERVICE_UNAVAILABLE',
+            message: `Unable to reach AI indexing service: ${fetchErr instanceof Error ? fetchErr.message : 'connection failed'}`,
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+      clearTimeout(timeout);
 
       if (!resp.ok) {
         res.status(503).json({

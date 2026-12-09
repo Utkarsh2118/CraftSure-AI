@@ -1,6 +1,7 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import request from 'supertest';
 import { createApp } from './app';
+import { db } from './database';
 
 describe('API App Endpoints and Middleware', () => {
   const app = createApp();
@@ -274,6 +275,158 @@ describe('API App Endpoints and Middleware', () => {
       expect(res.body.data.rejectionReason).toBe('out_of_distribution');
       expect(res.body.data.topMatches).toHaveLength(0);
       fetchSpy.mockRestore();
+    });
+
+    it('configures a 45,000 ms upstream timeout and returns 504 AI_SERVICE_TIMEOUT on AbortError', async () => {
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+      const abortErr = new Error('The operation was aborted');
+      abortErr.name = 'AbortError';
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(abortErr);
+
+      const res = await request(app)
+        .post('/api/ai/visual-search')
+        .send({ imageBase64: validPngBase64, mimeType: 'image/png' });
+
+      expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 45000);
+      expect(res.status).toBe(504);
+      expect(res.body.ok).toBe(false);
+      expect(res.body.error.code).toBe('AI_SERVICE_TIMEOUT');
+      fetchSpy.mockRestore();
+      setTimeoutSpy.mockRestore();
+    });
+
+    it('forwards X-Internal-API-Key to /predict when AI_SERVICE_API_KEY is configured', async () => {
+      const prevKey = process.env['AI_SERVICE_API_KEY'];
+      process.env['AI_SERVICE_API_KEY'] = 'internal-secret-key-test';
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: 'unsupported_or_inconclusive',
+            calibratedConfidence: 0.12,
+            topMatches: [],
+            matchedProductScores: [],
+            disclaimer: 'Visual similarity indicates stylistic match only.',
+            rejectionReason: 'out_of_distribution',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+
+      try {
+        const res = await request(app)
+          .post('/api/ai/visual-search')
+          .send({ imageBase64: validPngBase64, mimeType: 'image/png' });
+
+        expect(res.status).toBe(200);
+        const [, init] = fetchSpy.mock.calls[0]!;
+        expect((init?.headers as Record<string, string>)['X-Internal-API-Key']).toBe(
+          'internal-secret-key-test',
+        );
+      } finally {
+        fetchSpy.mockRestore();
+        if (prevKey === undefined) delete process.env['AI_SERVICE_API_KEY'];
+        else process.env['AI_SERVICE_API_KEY'] = prevKey;
+      }
+    });
+
+    it('fails closed with 503 when AI_SERVICE_API_KEY is missing outside test environment', async () => {
+      const prevEnv = process.env['NODE_ENV'];
+      const prevKey = process.env['AI_SERVICE_API_KEY'];
+      process.env['NODE_ENV'] = 'production';
+      delete process.env['AI_SERVICE_API_KEY'];
+      const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+      try {
+        const res = await request(app)
+          .post('/api/ai/visual-search')
+          .send({ imageBase64: validPngBase64, mimeType: 'image/png' });
+
+        expect(res.status).toBe(503);
+        expect(res.body.ok).toBe(false);
+        expect(res.body.error.code).toBe('AI_SERVICE_UNAVAILABLE');
+        expect(fetchSpy).not.toHaveBeenCalled();
+      } finally {
+        fetchSpy.mockRestore();
+        process.env['NODE_ENV'] = prevEnv;
+        if (prevKey !== undefined) process.env['AI_SERVICE_API_KEY'] = prevKey;
+      }
+    });
+  });
+
+  describe('GET /api/ai/health and POST /api/ai/sync-products', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('does not send X-Internal-API-Key on public GET /api/ai/health', async () => {
+      const prevKey = process.env['AI_SERVICE_API_KEY'];
+      process.env['AI_SERVICE_API_KEY'] = 'internal-secret-key-test';
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 'ok', ready: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+
+      try {
+        const res = await request(app).get('/api/ai/health');
+        expect(res.status).toBe(200);
+        const [, init] = fetchSpy.mock.calls[0]!;
+        expect((init?.headers as Record<string, string> | undefined)?.['X-Internal-API-Key']).toBeUndefined();
+      } finally {
+        if (prevKey === undefined) delete process.env['AI_SERVICE_API_KEY'];
+        else process.env['AI_SERVICE_API_KEY'] = prevKey;
+      }
+    });
+
+    it('forwards X-Internal-API-Key on POST /api/ai/sync-products and returns 504 on timeout', async () => {
+      const prevKey = process.env['AI_SERVICE_API_KEY'];
+      process.env['AI_SERVICE_API_KEY'] = 'internal-secret-key-test';
+
+      vi.spyOn(db, 'select').mockImplementation((() => ({
+        from: vi.fn().mockImplementation(() => ({
+          leftJoin: vi.fn().mockImplementation(() => ({
+            where: vi.fn().mockResolvedValue([]),
+          })),
+        })),
+      })) as unknown as typeof db.select);
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ indexedCount: 0, skippedCount: 0, totalIndexedProducts: 0 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+
+      try {
+        const okRes = await request(app)
+          .post('/api/ai/sync-products')
+          .set('Authorization', 'Bearer demo-store-admin')
+          .send({});
+
+        expect(okRes.status).toBe(200);
+        const [, init] = fetchSpy.mock.calls[0]!;
+        expect((init?.headers as Record<string, string>)['X-Internal-API-Key']).toBe(
+          'internal-secret-key-test',
+        );
+
+        const abortErr = new Error('The operation was aborted');
+        abortErr.name = 'AbortError';
+        fetchSpy.mockRejectedValueOnce(abortErr);
+
+        const timeoutRes = await request(app)
+          .post('/api/ai/sync-products')
+          .set('Authorization', 'Bearer demo-store-admin')
+          .send({});
+
+        expect(timeoutRes.status).toBe(504);
+        expect(timeoutRes.body.error.code).toBe('AI_SERVICE_TIMEOUT');
+      } finally {
+        if (prevKey === undefined) delete process.env['AI_SERVICE_API_KEY'];
+        else process.env['AI_SERVICE_API_KEY'] = prevKey;
+      }
     });
   });
 });
