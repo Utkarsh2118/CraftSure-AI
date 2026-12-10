@@ -10,6 +10,7 @@ import { ordersRouter } from './modules/orders';
 import { artisansRouter } from './modules/artisans';
 import { adminRouter } from './modules/admin';
 import { paymentsRouter } from './modules/payments';
+import { provenanceRouter } from './modules/provenance/provenance.router';
 import { authenticateToken } from './middleware/authenticate';
 
 export function createApp(): express.Express {
@@ -63,6 +64,7 @@ export function createApp(): express.Express {
   app.use('/api/artisans', artisansRouter);
   app.use('/api/admin', adminRouter);
   app.use('/api/payments', paymentsRouter);
+  app.use('/api/provenance', provenanceRouter);
 
   // ── 404 handler ──────────────────────────────────────────────────────────
   app.use((_req: Request, res: Response) => {

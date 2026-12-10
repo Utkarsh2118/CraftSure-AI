@@ -40,7 +40,16 @@ function BrowseContent() {
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const { attemptAddToCart, cartNotice } = useBuyerCartGuard();
+  const { attemptAddToCart, cartNotice, clearCartNotice } = useBuyerCartGuard();
+
+  const loadDistricts = useCallback(async () => {
+    try {
+      const data = await api.getDistricts();
+      setDistricts(data);
+    } catch {
+      // Non-blocking: district dropdown gracefully stays empty if districts endpoint fails
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -60,6 +69,9 @@ function BrowseContent() {
   const loadProducts = useCallback(async () => {
     setIsLoading(true);
     setErrorMessage(null);
+    if (districts.length === 0) {
+      void loadDistricts();
+    }
     try {
       const data = await api.getProducts({
         district: selectedDistrict === 'all' ? undefined : selectedDistrict,
@@ -77,7 +89,7 @@ function BrowseContent() {
     } finally {
       setIsLoading(false);
     }
-  }, [selectedDistrict, selectedCategory, initialCraft, searchQuery, giOnly, sortOption]);
+  }, [selectedDistrict, selectedCategory, initialCraft, searchQuery, giOnly, sortOption, districts.length, loadDistricts]);
 
   useEffect(() => {
     let active = true;
@@ -132,23 +144,6 @@ function BrowseContent() {
         <p className={styles.subtitle}>
           Directly sourced from verified master craftspeople, weaving societies, and artisan guilds.
         </p>
-        {cartNotice && (
-          <p
-            role="alert"
-            style={{
-              marginTop: '0.75rem',
-              padding: '0.65rem 1rem',
-              background: '#fef2f2',
-              border: '1px solid #fecaca',
-              borderRadius: '8px',
-              color: '#991b1b',
-              fontSize: '0.9rem',
-              fontWeight: 500,
-            }}
-          >
-            {cartNotice}
-          </p>
-        )}
       </header>
 
       <div className={styles.layout}>
@@ -272,6 +267,34 @@ function BrowseContent() {
               </select>
             </div>
           </div>
+
+          {cartNotice && (
+            <div
+              role="alert"
+              style={{
+                padding: '0.85rem 1rem',
+                marginBottom: '1rem',
+                borderRadius: 10,
+                border: '1px solid #fecaca',
+                background: '#fef2f2',
+                color: '#991b1b',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '0.75rem',
+              }}
+            >
+              <span>{cartNotice}</span>
+              <button
+                type="button"
+                className={styles.clearButton}
+                onClick={clearCartNotice}
+                aria-label="Dismiss notice"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
 
           {errorMessage ? (
             <div role="alert" style={{ padding: '2rem', textAlign: 'center', border: '1px solid #fecaca', borderRadius: 12 }}>

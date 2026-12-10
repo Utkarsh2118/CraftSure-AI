@@ -31,13 +31,11 @@ export const useCartStore = create<CartStore>((set, get) => ({
   authorizedBuyerId: null,
 
   syncBuyerSession: (userId: string | null, role: UserRole | null) => {
-    const cleanId = userId?.trim() || null;
+    const cleanId = typeof userId === 'string' ? userId.trim() : '';
     if (role === 'buyer' && cleanId) {
-      set((state) =>
-        state.authorizedBuyerId === cleanId
-          ? state
-          : { authorizedBuyerId: cleanId, items: [] },
-      );
+      if (get().authorizedBuyerId !== cleanId) {
+        set({ authorizedBuyerId: cleanId, items: [] });
+      }
       return;
     }
     set({ authorizedBuyerId: null, items: [] });

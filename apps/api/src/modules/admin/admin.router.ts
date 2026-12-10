@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { eq, desc, and } from 'drizzle-orm';
-import { randomUUID } from 'crypto';
+import { eq, desc, and, inArray } from 'drizzle-orm';
+import { createHash, randomBytes, randomUUID } from 'crypto';
 import type {
   ApiResponse,
   ArtisanProfile,
@@ -20,6 +20,10 @@ import {
   usersTable,
   productsTable,
   districtsTable,
+  ordersTable,
+  orderItemsTable,
+  provenanceCertificatesTable,
+  craftDefinitionsTable,
 } from '../../database';
 import {
   mapDbRowToProduct,
@@ -748,6 +752,608 @@ adminRouter.post(
           code: 'DATABASE_ERROR',
           message: 'Failed to reconcile expired pending orders.',
         },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+export function computeProvenanceHash(payload: {
+  certificateCode: string;
+  productId: string;
+  artisanId: string;
+  verificationTier: string;
+  giAuthorizationStatus: string;
+  giAuthorizedUserNumber: string | null;
+  craftOriginSummary: string;
+  craftDefinitionId: string | null;
+  districtId: string | null;
+}): string {
+  const canonical = JSON.stringify({
+    certificateCode: payload.certificateCode,
+    productId: payload.productId,
+    artisanId: payload.artisanId,
+    verificationTier: payload.verificationTier,
+    giAuthorizationStatus: payload.giAuthorizationStatus,
+    giAuthorizedUserNumber: payload.giAuthorizedUserNumber,
+    craftOriginSummary: payload.craftOriginSummary,
+    craftDefinitionId: payload.craftDefinitionId,
+    districtId: payload.districtId,
+  });
+  return createHash('sha256').update(canonical).digest('hex');
+}
+
+const ALLOWED_ORDER_TRANSITIONS: Record<string, ReadonlySet<string>> = {
+  pending: new Set(['confirmed', 'cancelled']),
+  confirmed: new Set(['shipped', 'cancelled']),
+  shipped: new Set(['delivered']),
+  delivered: new Set(),
+  cancelled: new Set(),
+  refunded: new Set(),
+};
+
+/**
+ * GET /api/admin/orders
+ * Lists orders and real-time payment/fulfillment summary metrics for authorized admins.
+ */
+adminRouter.get(
+  '/orders',
+  requireAuth,
+  requireRole('store_admin'),
+  async (req: Request, res: Response) => {
+    const querySchema = z.object({
+      status: z
+        .enum(['pending', 'confirmed', 'shipped', 'delivered', 'cancelled', 'refunded', 'all'])
+        .default('all'),
+      paymentStatus: z.enum(['pending', 'paid', 'failed', 'refunded', 'all']).default('all'),
+    });
+
+    const parsed = querySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid order filter parameters.',
+          details: parsed.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    try {
+      const allOrders = await db
+        .select()
+        .from(ordersTable)
+        .orderBy(desc(ordersTable.createdAt));
+
+      const summary = {
+        totalOrders: allOrders.length,
+        pendingOrders: allOrders.filter((o) => o.status === 'pending').length,
+        confirmedOrders: allOrders.filter((o) => o.status === 'confirmed').length,
+        shippedOrders: allOrders.filter((o) => o.status === 'shipped').length,
+        deliveredOrders: allOrders.filter((o) => o.status === 'delivered').length,
+        cancelledOrders: allOrders.filter((o) => o.status === 'cancelled').length,
+        paidRevenuePaise: allOrders
+          .filter((o) => o.paymentStatus === 'paid')
+          .reduce((sum, o) => sum + o.totalInPaise, 0),
+        pendingPaymentCount: allOrders.filter((o) => o.paymentStatus === 'pending').length,
+      };
+
+      const filtered = allOrders.filter((o) => {
+        if (parsed.data.status !== 'all' && o.status !== parsed.data.status) return false;
+        if (parsed.data.paymentStatus !== 'all' && o.paymentStatus !== parsed.data.paymentStatus) {
+          return false;
+        }
+        return true;
+      });
+
+      const orderIds = filtered.map((o) => o.id);
+      const itemRows =
+        orderIds.length > 0
+          ? await db
+              .select()
+              .from(orderItemsTable)
+              .where(inArray(orderItemsTable.orderId, orderIds))
+          : [];
+
+      const itemsByOrder = new Map<string, typeof itemRows>();
+      for (const item of itemRows) {
+        const list = itemsByOrder.get(item.orderId) ?? [];
+        list.push(item);
+        itemsByOrder.set(item.orderId, list);
+      }
+
+      const orders = filtered.map((o) => ({
+        id: o.id,
+        buyerId: o.buyerId,
+        buyerName: o.buyerName,
+        buyerEmail: o.buyerEmail,
+        buyerPhone: o.buyerPhone,
+        status: o.status,
+        paymentMethod: o.paymentMethod,
+        paymentStatus: o.paymentStatus,
+        razorpayOrderId: o.razorpayOrderId,
+        razorpayPaymentId: o.razorpayPaymentId,
+        totalInPaise: o.totalInPaise,
+        shippingCity: o.shippingCity,
+        shippingState: o.shippingState,
+        shippingPincode: o.shippingPincode,
+        createdAt: o.createdAt.toISOString(),
+        updatedAt: o.updatedAt.toISOString(),
+        lineItems: (itemsByOrder.get(o.id) ?? []).map((i) => ({
+          productId: i.productId ?? '',
+          quantity: i.quantity,
+          snapshotPriceInPaise: i.snapshotPriceInPaise,
+          snapshotTitle: i.snapshotTitle,
+          snapshotImageUrl: i.snapshotImageUrl,
+        })),
+      }));
+
+      res.json({
+        ok: true,
+        data: { orders, summary },
+      });
+    } catch (err) {
+      console.error('[Admin Orders Query Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to load orders from database.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+/**
+ * PATCH /api/admin/orders/:id/status
+ * Advances order fulfillment status or cancels an unpaid order with audit logging.
+ */
+adminRouter.patch(
+  '/orders/:id/status',
+  requireAuth,
+  requireRole('store_admin'),
+  async (req: Request, res: Response) => {
+    const adminUser = req.user!;
+    const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
+    const bodySchema = z.object({
+      status: z.enum(['confirmed', 'shipped', 'delivered', 'cancelled']),
+      note: z.string().trim().max(500).optional(),
+    });
+
+    const parsed = bodySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid order status update payload.',
+          details: parsed.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const nextStatus = parsed.data.status;
+
+    try {
+      const [existing] = await db.select().from(ordersTable).where(eq(ordersTable.id, id));
+      if (!existing) {
+        res.status(404).json({
+          ok: false,
+          error: { code: 'ORDER_NOT_FOUND', message: `Order "${id}" not found.` },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const allowedNext = ALLOWED_ORDER_TRANSITIONS[existing.status];
+      if (!allowedNext || !allowedNext.has(nextStatus)) {
+        res.status(400).json({
+          ok: false,
+          error: {
+            code: 'INVALID_ORDER_STATE',
+            message: `Order in status "${existing.status}" cannot be transitioned to "${nextStatus}".`,
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      if (
+        (nextStatus === 'shipped' || nextStatus === 'delivered') &&
+        existing.paymentMethod !== 'cod' &&
+        existing.paymentStatus !== 'paid'
+      ) {
+        res.status(400).json({
+          ok: false,
+          error: {
+            code: 'PAYMENT_REQUIRED',
+            message: 'Online orders cannot be marked shipped or delivered before payment is paid.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      if (nextStatus === 'cancelled' && existing.paymentStatus === 'paid') {
+        res.status(400).json({
+          ok: false,
+          error: {
+            code: 'REFUND_REQUIRED',
+            message: 'Paid orders require a refund flow before cancellation.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const actorUuid = isValidUuid(adminUser.id)
+        ? adminUser.id
+        : '00000000-0000-4000-a000-000000000001';
+      const auditId = randomUUID();
+      const targetAuditUuid = isValidUuid(id)
+        ? id
+        : (() => {
+            const hex = createHash('sha256').update(`order:${id}`).digest('hex');
+            return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+          })();
+
+      const updated = await db.transaction(async (tx) => {
+        const [row] = await tx
+          .update(ordersTable)
+          .set({ status: nextStatus, updatedAt: new Date() })
+          .where(
+            and(
+              eq(ordersTable.id, id),
+              eq(ordersTable.status, existing.status),
+              eq(ordersTable.paymentStatus, existing.paymentStatus),
+            ),
+          )
+          .returning();
+
+        if (!row) return null;
+
+        if (nextStatus === 'cancelled') {
+          const items = await tx
+            .select({ productId: orderItemsTable.productId, quantity: orderItemsTable.quantity })
+            .from(orderItemsTable)
+            .where(eq(orderItemsTable.orderId, id));
+          await paymentsService.restoreInventoryInTx(tx, items);
+        }
+
+        await tx.insert(adminAuditLogsTable).values({
+          id: auditId,
+          actorId: actorUuid,
+          action: 'UPDATE_ORDER_STATUS',
+          targetEntity: 'order',
+          targetId: targetAuditUuid,
+          previousState: JSON.stringify({ orderId: id, status: existing.status }),
+          newState: JSON.stringify({
+            orderId: id,
+            status: nextStatus,
+            note: parsed.data.note ?? null,
+          }),
+        });
+
+        return row;
+      });
+
+      if (!updated) {
+        res.status(409).json({
+          ok: false,
+          error: {
+            code: 'CONFLICT',
+            message: 'Order state changed concurrently and could not be updated.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      res.json({
+        ok: true,
+        data: {
+          id: updated.id,
+          status: updated.status,
+          paymentStatus: updated.paymentStatus,
+        },
+      });
+    } catch (err) {
+      console.error('[Admin Order Status Update Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to update order status.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+/**
+ * POST /api/admin/products/:id/certificate
+ * Issues a verifiable CraftSure Provenance & Authenticity Certificate for an eligible
+ * approved product from an approved artisan workshop.
+ */
+adminRouter.post(
+  '/products/:id/certificate',
+  requireAuth,
+  requireRole('store_admin'),
+  async (req: Request, res: Response) => {
+    const adminUser = req.user!;
+    const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
+    if (!isValidUuid(id)) {
+      res.status(400).json({
+        ok: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Invalid product ID.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    try {
+      const rows = await db
+        .select({
+          product: productsTable,
+          artisan: artisanProfilesTable,
+          district: districtsTable,
+          craft: craftDefinitionsTable,
+        })
+        .from(productsTable)
+        .leftJoin(artisanProfilesTable, eq(productsTable.artisanId, artisanProfilesTable.id))
+        .leftJoin(districtsTable, eq(productsTable.districtId, districtsTable.id))
+        .leftJoin(
+          craftDefinitionsTable,
+          eq(productsTable.craftDefinitionId, craftDefinitionsTable.id),
+        )
+        .where(eq(productsTable.id, id));
+
+      const match = rows[0];
+      if (!match) {
+        res.status(404).json({
+          ok: false,
+          error: { code: 'PRODUCT_NOT_FOUND', message: `Product "${id}" not found.` },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const { product, artisan, district, craft } = match;
+      if (artisan?.userId && artisan.userId === adminUser.id) {
+        res.status(403).json({
+          ok: false,
+          error: {
+            code: 'FORBIDDEN',
+            message: 'Administrators cannot issue provenance certificates for their own artisan products.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      if (!product.artisanId || !artisan || artisan.approvalStatus !== 'approved') {
+        res.status(400).json({
+          ok: false,
+          error: {
+            code: 'INELIGIBLE_FOR_CERTIFICATE',
+            message:
+              'Authenticity certificates can only be issued for products from approved artisan workshops.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      if (product.status !== 'active' && product.status !== 'out_of_stock') {
+        res.status(400).json({
+          ok: false,
+          error: {
+            code: 'INELIGIBLE_FOR_CERTIFICATE',
+            message: 'Product must be approved and published before issuing a certificate.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const certId = randomUUID();
+      const entropyHex = randomBytes(8).toString('hex').toUpperCase();
+      const certificateCode = `CS-CERT-${new Date().getFullYear()}-${entropyHex}`;
+      const originLabel = [
+        product.originCluster ?? artisan.clusterOrVillage,
+        district?.name ?? product.originDistrict ?? artisan.locationCity,
+        'Uttar Pradesh',
+      ]
+        .filter(Boolean)
+        .join(', ');
+      const craftOriginSummary = `${craft?.name ?? product.craftType} crafted by ${artisan.shopName} (${originLabel})`;
+      const effectiveGiNumber =
+        artisan.giAuthorizationStatus === 'gi_authorized_user'
+          ? artisan.giAuthorizedUserNumber ?? null
+          : null;
+
+      const provenanceHash = computeProvenanceHash({
+        certificateCode,
+        productId: product.id,
+        artisanId: artisan.id,
+        verificationTier: artisan.verificationTier,
+        giAuthorizationStatus: artisan.giAuthorizationStatus,
+        giAuthorizedUserNumber: effectiveGiNumber,
+        craftOriginSummary,
+        craftDefinitionId: product.craftDefinitionId ?? null,
+        districtId: product.districtId ?? null,
+      });
+
+      const actorUuid = isValidUuid(adminUser.id)
+        ? adminUser.id
+        : '00000000-0000-4000-a000-000000000001';
+
+      const txResult = await db.transaction(async (tx) => {
+        const existingCerts = await tx
+          .select()
+          .from(provenanceCertificatesTable)
+          .where(
+            and(
+              eq(provenanceCertificatesTable.productId, id),
+              eq(provenanceCertificatesTable.status, 'active'),
+            ),
+          );
+
+        if (existingCerts.length > 0) {
+          return { conflictCode: existingCerts[0]!.certificateCode, createdCert: null };
+        }
+
+        const [inserted] = await tx
+          .insert(provenanceCertificatesTable)
+          .values({
+            id: certId,
+            certificateCode,
+            productId: product.id,
+            artisanId: artisan.id,
+            craftDefinitionId: product.craftDefinitionId ?? null,
+            districtId: product.districtId ?? null,
+            issuedByAdminId: actorUuid,
+            verificationTier: artisan.verificationTier,
+            giAuthorizationStatus: artisan.giAuthorizationStatus,
+            giAuthorizedUserNumber:
+              artisan.giAuthorizationStatus === 'gi_authorized_user'
+                ? artisan.giAuthorizedUserNumber
+                : null,
+            craftOriginSummary,
+            provenanceHash,
+            status: 'active',
+          })
+          .returning();
+
+        await tx.insert(adminAuditLogsTable).values({
+          id: randomUUID(),
+          actorId: actorUuid,
+          action: 'ISSUE_PROVENANCE_CERTIFICATE',
+          targetEntity: 'product',
+          targetId: product.id,
+          previousState: JSON.stringify({ certificateCode: null }),
+          newState: JSON.stringify({
+            certificateCode,
+            provenanceHash,
+            verificationTier: artisan.verificationTier,
+            giAuthorizationStatus: artisan.giAuthorizationStatus,
+          }),
+        });
+
+        return { conflictCode: null, createdCert: inserted };
+      });
+
+      if (txResult.conflictCode) {
+        res.status(409).json({
+          ok: false,
+          error: {
+            code: 'CERTIFICATE_EXISTS',
+            message: `Active certificate "${txResult.conflictCode}" already exists for this product.`,
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      res.status(201).json({
+        ok: true,
+        data: txResult.createdCert,
+      });
+    } catch (err) {
+      const pgCode =
+        (err as { code?: string; cause?: { code?: string } })?.code ??
+        (err as { cause?: { code?: string } })?.cause?.code;
+      if (pgCode === '23505') {
+        res.status(409).json({
+          ok: false,
+          error: {
+            code: 'CERTIFICATE_EXISTS',
+            message: 'An active provenance certificate already exists for this product.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+      console.error('[Admin Certificate Issue Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to issue provenance certificate.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+/**
+ * POST /api/admin/certificates/:id/revoke
+ * Revokes an active authenticity certificate with a recorded reason and audit log.
+ */
+adminRouter.post(
+  '/certificates/:id/revoke',
+  requireAuth,
+  requireRole('store_admin'),
+  async (req: Request, res: Response) => {
+    const adminUser = req.user!;
+    const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
+    if (!isValidUuid(id)) {
+      res.status(400).json({
+        ok: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Invalid certificate ID.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const bodySchema = z.object({
+      reason: z.string().trim().min(3, 'A revocation reason is required.').max(500),
+    });
+    const parsed = bodySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'A valid revocation reason is required.',
+          details: parsed.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    try {
+      const [existing] = await db
+        .select()
+        .from(provenanceCertificatesTable)
+        .where(eq(provenanceCertificatesTable.id, id));
+      if (!existing) {
+        res.status(404).json({
+          ok: false,
+          error: { code: 'CERTIFICATE_NOT_FOUND', message: `Certificate "${id}" not found.` },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const actorUuid = isValidUuid(adminUser.id)
+        ? adminUser.id
+        : '00000000-0000-4000-a000-000000000001';
+
+      const updated = await db.transaction(async (tx) => {
+        const [row] = await tx
+          .update(provenanceCertificatesTable)
+          .set({
+            status: 'revoked',
+            revocationReason: parsed.data.reason,
+            revokedAt: new Date(),
+          })
+          .where(eq(provenanceCertificatesTable.id, id))
+          .returning();
+
+        await tx.insert(adminAuditLogsTable).values({
+          id: randomUUID(),
+          actorId: actorUuid,
+          action: 'REVOKE_PROVENANCE_CERTIFICATE',
+          targetEntity: 'product',
+          targetId: existing.productId,
+          previousState: JSON.stringify({ certificateCode: existing.certificateCode, status: existing.status }),
+          newState: JSON.stringify({
+            certificateCode: existing.certificateCode,
+            status: 'revoked',
+            reason: parsed.data.reason,
+          }),
+        });
+
+        return row;
+      });
+
+      res.json({ ok: true, data: updated });
+    } catch (err) {
+      console.error('[Admin Certificate Revoke Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to revoke provenance certificate.' },
       } satisfies ApiResponse<never>);
     }
   },

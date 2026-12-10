@@ -49,15 +49,15 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
       .post('/api/orders')
       .set('Authorization', 'Bearer demo-buyer')
       .send({
-      buyerName: 'A',
-      buyerEmail: 'invalid-email',
-      shippingAddress: {
-        line1: '123',
-        city: 'Varanasi',
-        pincode: '123', // invalid PIN
-      },
-      lineItems: [],
-    });
+        buyerName: 'A',
+        buyerEmail: 'invalid-email',
+        shippingAddress: {
+          line1: '123',
+          city: 'Varanasi',
+          pincode: '123', // invalid PIN
+        },
+        lineItems: [],
+      });
 
     expect(res.status).toBe(400);
     expect(res.body.ok).toBe(false);
@@ -70,7 +70,7 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
       .post('/api/orders')
       .set('Authorization', 'Bearer demo-buyer')
       .send({
-      buyerName: 'Rahul Verma',
+        buyerName: 'Rahul Verma',
       buyerEmail: 'rahul@example.in',
       buyerPhone: '9876543210',
       shippingAddress: {

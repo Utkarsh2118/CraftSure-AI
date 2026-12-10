@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { Heart, ShoppingBag, ArrowRight, Trash2 } from 'lucide-react';
 import { Header } from '@/components/layout/Header/Header';
 import { useCartStore } from '@/lib/store/cart';
+import { useBuyerCartGuard } from '@/lib/auth/useBuyerCartGuard';
 import { PRODUCTS } from '@/lib/data/catalogue';
 import { formatPaise } from '@/lib/utils/currency';
 import styles from './page.module.css';
@@ -11,7 +12,7 @@ import styles from './page.module.css';
 export default function SavedItemsPage() {
   const wishlistIds = useCartStore((state) => state.wishlistIds);
   const toggleWishlist = useCartStore((state) => state.toggleWishlist);
-  const addItem = useCartStore((state) => state.addItem);
+  const { attemptAddToCart, cartNotice } = useBuyerCartGuard();
 
   const savedProducts = PRODUCTS.filter((p) => wishlistIds.includes(p.id));
 
@@ -26,6 +27,22 @@ export default function SavedItemsPage() {
               Keep track of verified artisan creations from across Uttar Pradesh.
             </p>
           </header>
+
+          {cartNotice && (
+            <div
+              role="alert"
+              style={{
+                padding: '0.85rem 1rem',
+                marginBottom: '1rem',
+                borderRadius: 10,
+                border: '1px solid #fecaca',
+                background: '#fef2f2',
+                color: '#991b1b',
+              }}
+            >
+              {cartNotice}
+            </div>
+          )}
 
           {savedProducts.length === 0 ? (
             <div className={styles.emptyBox}>
@@ -67,7 +84,7 @@ export default function SavedItemsPage() {
                       <button
                         type="button"
                         className={styles.addToCartBtn}
-                        onClick={() => addItem(product, 1)}
+                        onClick={() => attemptAddToCart(product, 1)}
                         aria-label={`Add ${product.title} to cart`}
                       >
                         <ShoppingBag size={16} />

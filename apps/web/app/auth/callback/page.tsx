@@ -39,10 +39,24 @@ function CallbackHandler() {
 
     let isMounted = true;
     let settled = false;
+    let authSubscription: { unsubscribe: () => void } | null = null;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+    function clearPendingAuthResources() {
+      if (authSubscription) {
+        authSubscription.unsubscribe();
+        authSubscription = null;
+      }
+      if (timeoutId) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+    }
 
     async function completeRedirect(accessToken: string, eventType?: string) {
       if (settled || !isMounted) return;
       settled = true;
+      clearPendingAuthResources();
 
       // Preserve Supabase password reset recovery flow
       if (eventType === 'PASSWORD_RECOVERY' || rawReturnUrl === '/auth/reset-password') {
@@ -77,8 +91,10 @@ function CallbackHandler() {
         setStatusMessage('Establishing secure CraftSure AI session...');
         const { data, error: sessionError } = await supabase!.auth.getSession();
 
+        if (!isMounted) return;
+
         if (sessionError) {
-          if (isMounted) setErrorMessage(sessionError.message);
+          setErrorMessage(sessionError.message);
           return;
         }
 
@@ -89,18 +105,30 @@ function CallbackHandler() {
           const {
             data: { subscription },
           } = supabase!.auth.onAuthStateChange(async (event, newSession) => {
+            if (!isMounted) {
+              subscription.unsubscribe();
+              return;
+            }
             if (
               (event === 'SIGNED_IN' || event === 'PASSWORD_RECOVERY') &&
               newSession?.access_token
             ) {
               subscription.unsubscribe();
+              authSubscription = null;
+              if (timeoutId) {
+                clearTimeout(timeoutId);
+                timeoutId = null;
+              }
               await completeRedirect(newSession.access_token, event);
             }
           });
+          authSubscription = subscription;
 
           // Fail safely if no session arrives within timeout rather than blindly redirecting
-          setTimeout(() => {
+          timeoutId = setTimeout(() => {
             subscription.unsubscribe();
+            authSubscription = null;
+            timeoutId = null;
             if (isMounted && !settled) {
               setErrorMessage(
                 'Your authentication session could not be verified or has expired. Please try signing in again.',
@@ -121,6 +149,7 @@ function CallbackHandler() {
 
     return () => {
       isMounted = false;
+      clearPendingAuthResources();
     };
   }, [initialError, router, searchParams, syncSessionProfile]);
 

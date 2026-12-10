@@ -11,6 +11,8 @@ import {
   AlertTriangle,
   Lock,
   Package,
+  ShoppingBag,
+  Award,
 } from 'lucide-react';
 
 import { Header } from '@/components/layout/Header/Header';
@@ -20,6 +22,8 @@ import {
   ApiClientError,
   type AdminAuditLogEntry,
   type ModeratedProduct,
+  type AdminOrderItem,
+  type AdminOrderSummary,
 } from '@/lib/api/client';
 import { useAuth } from '@/lib/auth/AuthContext';
 import { formatPaise } from '@/lib/utils/currency';
@@ -57,8 +61,8 @@ export default function AdminConsolePage() {
   const [auditLogs, setAuditLogs] = useState<AdminAuditLogEntry[]>([]);
   const [loadedForToken, setLoadedForToken] = useState<string | null>(null);
 
-  // Product Moderation Tab State
-  const [activeTab, setActiveTab] = useState<'verifications' | 'products'>('verifications');
+  // Product Moderation & Orders Tab State
+  const [activeTab, setActiveTab] = useState<'verifications' | 'products' | 'orders'>('verifications');
   const [productFilter, setProductFilter] = useState<'draft' | 'active' | 'archived' | 'all'>('draft');
   const [adminProducts, setAdminProducts] = useState<ModeratedProduct[]>([]);
   const [selectedProduct, setSelectedProduct] = useState<ModeratedProduct | null>(null);
@@ -66,6 +70,15 @@ export default function AdminConsolePage() {
   const [productsError, setProductsError] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [isModeratingProduct, setIsModeratingProduct] = useState(false);
+
+  // Orders & Payments Tab State
+  const [adminOrders, setAdminOrders] = useState<AdminOrderItem[]>([]);
+  const [orderSummary, setOrderSummary] = useState<AdminOrderSummary | null>(null);
+  const [selectedOrder, setSelectedOrder] = useState<AdminOrderItem | null>(null);
+  const [orderStatusFilter, setOrderStatusFilter] = useState<string>('all');
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [ordersError, setOrdersError] = useState<string | null>(null);
+  const [isUpdatingOrder, setIsUpdatingOrder] = useState(false);
 
   const isLoading = Boolean(
     token && isAdmin && loadedForToken !== token,
@@ -375,6 +388,103 @@ export default function AdminConsolePage() {
     }
   };
 
+  const loadAdminOrders = useCallback(
+    async (activeToken: string, statusFilter: string) => {
+      setOrdersLoading(true);
+      setOrdersError(null);
+      try {
+        const res = await api.getAdminOrders(activeToken, statusFilter);
+        setAdminOrders(res.orders);
+        setOrderSummary(res.summary);
+        setSelectedOrder((prev) => {
+          if (!res.orders.length) return null;
+          if (prev) {
+            const matched = res.orders.find((o) => o.id === prev.id);
+            if (matched) return matched;
+          }
+          return res.orders[0] ?? null;
+        });
+      } catch (err) {
+        setOrdersError(
+          err instanceof Error ? err.message : 'Failed to load orders from database.',
+        );
+      } finally {
+        setOrdersLoading(false);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (activeTab !== 'orders' || !token || !isAdmin) return;
+    let active = true;
+    void (async () => {
+      try {
+        const res = await api.getAdminOrders(token, orderStatusFilter);
+        if (!active) return;
+        setOrdersError(null);
+        setAdminOrders(res.orders);
+        setOrderSummary(res.summary);
+        setSelectedOrder((prev) => {
+          if (!res.orders.length) return null;
+          if (prev) {
+            const matched = res.orders.find((o) => o.id === prev.id);
+            if (matched) return matched;
+          }
+          return res.orders[0] ?? null;
+        });
+      } catch (err) {
+        if (!active) return;
+        setOrdersError(
+          err instanceof Error ? err.message : 'Failed to load orders from database.',
+        );
+      } finally {
+        if (active) setOrdersLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [activeTab, orderStatusFilter, token, isAdmin]);
+
+  const handleUpdateOrderStatus = async (
+    orderId: string,
+    nextStatus: 'confirmed' | 'shipped' | 'delivered' | 'cancelled',
+  ) => {
+    if (!token) return;
+    setIsUpdatingOrder(true);
+    try {
+      await api.updateAdminOrderStatus(orderId, { status: nextStatus }, token);
+      setIsErrorFeedback(false);
+      setAuditFeedback(`Order ${orderId} updated to "${nextStatus}".`);
+      await loadAdminOrders(token, orderStatusFilter);
+    } catch (err) {
+      setIsErrorFeedback(true);
+      setAuditFeedback(
+        err instanceof Error ? err.message : 'Failed to update order status.',
+      );
+    } finally {
+      setIsUpdatingOrder(false);
+    }
+  };
+
+  const handleIssueCertificate = async (productId: string) => {
+    if (!token) return;
+    setIsModeratingProduct(true);
+    try {
+      const cert = await api.issueProductCertificate(productId, token);
+      setIsErrorFeedback(false);
+      setAuditFeedback(`Issued verifiable provenance certificate ${cert.certificateCode}.`);
+    } catch (err) {
+      setIsErrorFeedback(true);
+      setAuditFeedback(
+        err instanceof Error ? err.message : 'Failed to issue provenance certificate.',
+      );
+    } finally {
+      setIsModeratingProduct(false);
+    }
+  };
+
   // Authentication loading screen
   if (authLoading) {
     return (
@@ -591,9 +701,220 @@ export default function AdminConsolePage() {
             >
               <Package size={16} /> Product Moderation
             </button>
+            <button
+              type="button"
+              className={activeTab === 'orders' ? styles.primaryAction : styles.secondaryAction}
+              onClick={() => {
+                setOrdersLoading(true);
+                setActiveTab('orders');
+              }}
+            >
+              <ShoppingBag size={16} /> Orders &amp; Payments
+            </button>
           </div>
 
-          {activeTab === 'products' ? (
+          {activeTab === 'orders' ? (
+            <div className={styles.layout}>
+              <aside className={styles.sidebar}>
+                <h2 className={styles.sidebarTitle}>
+                  Orders ({adminOrders.length})
+                </h2>
+
+                {orderSummary && (
+                  <div
+                    style={{
+                      padding: 12,
+                      borderRadius: 10,
+                      background: '#faf8f5',
+                      border: '1px solid #e5e7eb',
+                      marginBottom: 12,
+                      fontSize: '0.84rem',
+                      display: 'grid',
+                      gap: 4,
+                    }}
+                  >
+                    <div>
+                      <strong>Total Orders:</strong> {orderSummary.totalOrders}
+                    </div>
+                    <div>
+                      <strong>Paid Revenue:</strong> {formatPaise(orderSummary.paidRevenuePaise)}
+                    </div>
+                    <div>
+                      <strong>Pending Payment:</strong> {orderSummary.pendingPaymentCount}
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
+                  {(['all', 'pending', 'confirmed', 'shipped', 'delivered', 'cancelled'] as const).map(
+                    (st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        className={
+                          orderStatusFilter === st ? styles.primaryAction : styles.secondaryAction
+                        }
+                        style={{ padding: '4px 9px', fontSize: '0.78rem', textTransform: 'capitalize' }}
+                        onClick={() => {
+                          setOrdersLoading(true);
+                          setOrderStatusFilter(st);
+                        }}
+                      >
+                        {st}
+                      </button>
+                    ),
+                  )}
+                </div>
+
+                {ordersLoading && (
+                  <p className={styles.helperText}>Loading orders from database...</p>
+                )}
+
+                {ordersError && (
+                  <div role="alert" style={{ color: '#b91c1c', fontSize: '0.88rem', marginBottom: 10 }}>
+                    <p style={{ margin: '0 0 8px' }}>{ordersError}</p>
+                    <button
+                      type="button"
+                      className={styles.secondaryAction}
+                      onClick={() => token && void loadAdminOrders(token, orderStatusFilter)}
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+
+                {!ordersLoading && !ordersError && adminOrders.length === 0 && (
+                  <p className={styles.helperText}>No orders found for this filter.</p>
+                )}
+
+                <div className={styles.artisanList}>
+                  {adminOrders.map((ord) => (
+                    <button
+                      key={ord.id}
+                      type="button"
+                      className={`${styles.artisanCard} ${
+                        selectedOrder?.id === ord.id ? styles.artisanCardActive : ''
+                      }`}
+                      onClick={() => setSelectedOrder(ord)}
+                    >
+                      <span className={styles.shopName}>{ord.id}</span>
+                      <span className={styles.helperText} style={{ display: 'block', marginTop: 4 }}>
+                        {ord.buyerName} &bull; {formatPaise(ord.totalInPaise)} &bull; {ord.status} (
+                        {ord.paymentStatus})
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </aside>
+
+              <section className={styles.detailPanel}>
+                {selectedOrder ? (
+                  <div className={styles.cardBox}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'flex-start',
+                        gap: 12,
+                        flexWrap: 'wrap',
+                        marginBottom: 12,
+                      }}
+                    >
+                      <div>
+                        <h2 className={styles.cardBoxTitle} style={{ marginBottom: 4 }}>
+                          Order {selectedOrder.id}
+                        </h2>
+                        <p className={styles.cardBoxDesc} style={{ margin: 0 }}>
+                          Buyer: <strong>{selectedOrder.buyerName}</strong> ({selectedOrder.buyerEmail})
+                          <br />
+                          Destination: {selectedOrder.shippingCity}, {selectedOrder.shippingState} &ndash;{' '}
+                          {selectedOrder.shippingPincode}
+                        </p>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <Badge variant="district">{selectedOrder.status}</Badge>
+                        <Badge variant="category">Payment: {selectedOrder.paymentStatus}</Badge>
+                      </div>
+                    </div>
+
+                    <div style={{ fontSize: '0.9rem', marginBottom: 14 }}>
+                      <strong>Total:</strong> {formatPaise(selectedOrder.totalInPaise)} &bull;{' '}
+                      <strong>Method:</strong> {selectedOrder.paymentMethod.toUpperCase()}
+                      {selectedOrder.razorpayPaymentId && (
+                        <>
+                          {' '}
+                          &bull; <strong>Razorpay Payment:</strong>{' '}
+                          <code>{selectedOrder.razorpayPaymentId}</code>
+                        </>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'grid', gap: 6, marginBottom: 16 }}>
+                      {selectedOrder.lineItems.map((li, idx) => (
+                        <div
+                          key={`${li.productId}-${idx}`}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            fontSize: '0.88rem',
+                            paddingBottom: 6,
+                            borderBottom: '1px solid #f1f5f9',
+                          }}
+                        >
+                          <span>
+                            {li.snapshotTitle} &times; {li.quantity}
+                          </span>
+                          <strong>{formatPaise(li.snapshotPriceInPaise * li.quantity)}</strong>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      {selectedOrder.status === 'confirmed' && (
+                        <button
+                          type="button"
+                          className={styles.primaryAction}
+                          disabled={isUpdatingOrder}
+                          onClick={() => void handleUpdateOrderStatus(selectedOrder.id, 'shipped')}
+                        >
+                          Mark Shipped
+                        </button>
+                      )}
+                      {selectedOrder.status === 'shipped' && (
+                        <button
+                          type="button"
+                          className={styles.primaryAction}
+                          disabled={isUpdatingOrder}
+                          onClick={() => void handleUpdateOrderStatus(selectedOrder.id, 'delivered')}
+                        >
+                          Mark Delivered
+                        </button>
+                      )}
+                      {(selectedOrder.status === 'pending' || selectedOrder.status === 'confirmed') &&
+                        selectedOrder.paymentStatus !== 'paid' && (
+                          <button
+                            type="button"
+                            className={styles.secondaryAction}
+                            disabled={isUpdatingOrder}
+                            onClick={() => void handleUpdateOrderStatus(selectedOrder.id, 'cancelled')}
+                          >
+                            Cancel Unpaid Order
+                          </button>
+                        )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className={styles.cardBox}>
+                    <h2 className={styles.cardBoxTitle}>Select an Order</h2>
+                    <p className={styles.cardBoxDesc}>
+                      Choose an order from the list to inspect buyer details, payment status, and
+                      fulfillment progress.
+                    </p>
+                  </div>
+                )}
+              </section>
+            </div>
+          ) : activeTab === 'products' ? (
             <div className={styles.layout}>
               <aside className={styles.sidebar}>
                 <h2 className={styles.sidebarTitle}>
@@ -772,6 +1093,16 @@ export default function AdminConsolePage() {
                       >
                         Reject with Reason
                       </button>
+                      {selectedProduct.status === 'active' && selectedProduct.artisanId && (
+                        <button
+                          type="button"
+                          className={styles.secondaryAction}
+                          disabled={isModeratingProduct}
+                          onClick={() => void handleIssueCertificate(selectedProduct.id)}
+                        >
+                          <Award size={15} /> Issue Authenticity Certificate
+                        </button>
+                      )}
                     </div>
                   </div>
                 ) : (

@@ -27,6 +27,7 @@ function SignInContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const rawReturnUrl = searchParams.get('returnUrl');
+  const redirectMessage = searchParams.get('message');
   const { syncSessionProfile } = useAuth();
 
   const [email, setEmail] = useState('');
@@ -169,6 +170,23 @@ function SignInContent() {
             Enter your details to continue your journey.
           </p>
         </div>
+
+        {redirectMessage && !authError && (
+          <div
+            role="status"
+            style={{
+              padding: '0.75rem 1rem',
+              marginBottom: '1rem',
+              borderRadius: 8,
+              border: '1px solid #bfdbfe',
+              background: '#eff6ff',
+              color: '#1e40af',
+              fontSize: '0.9rem',
+            }}
+          >
+            {redirectMessage}
+          </div>
+        )}
 
         {authError && (
           <div className={styles.errorMessage} role="alert">

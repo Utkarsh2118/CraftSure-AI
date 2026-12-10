@@ -85,13 +85,25 @@ describe('BrowsePage Live API Integration (apps/web/app/browse/page)', () => {
     ).toBeInTheDocument();
   });
 
-  it('renders error alert and retry button when API fails', async () => {
-    vi.spyOn(api, 'getProducts').mockRejectedValueOnce(new Error('API unreachable'));
+  it('renders error alert and retry button when API fails, then recovers on genuine retry', async () => {
+    const getProductsSpy = vi
+      .spyOn(api, 'getProducts')
+      .mockRejectedValueOnce(new Error('API unreachable'))
+      .mockResolvedValueOnce([sampleProduct]);
 
+    const user = userEvent.setup();
     render(<BrowsePage />);
 
     expect(await screen.findByRole('alert')).toHaveTextContent('API unreachable');
-    expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
+    const retryBtn = screen.getByRole('button', { name: /retry/i });
+    expect(retryBtn).toBeInTheDocument();
+
+    await user.click(retryBtn);
+
+    expect(
+      await screen.findByRole('heading', { name: 'Live DB Banarasi Silk Saree' }),
+    ).toBeInTheDocument();
+    expect(getProductsSpy).toHaveBeenCalledTimes(2);
   });
 
   it('adds exactly 1 item once for an authenticated buyer on single click', async () => {

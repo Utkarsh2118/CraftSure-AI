@@ -126,7 +126,7 @@ ordersRouter.post('/', requireAuth, requireExactRole('buyer'), async (req: Reque
   // Attempt Drizzle PostgreSQL persistence inside database transaction
   let persistedInDb = false;
   try {
-    const validBuyerId = isValidUuid(req.user!.id) ? req.user!.id : null;
+    const validBuyerId = isValidUuid(req.user?.id) ? req.user.id : null;
 
     await db.transaction(async (tx) => {
       // Atomically reserve/decrement inventory before creating the order

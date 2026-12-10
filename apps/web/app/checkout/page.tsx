@@ -296,11 +296,9 @@ export default function CheckoutPage() {
             </div>
           ) : isLoading ? (
             <div style={{ textAlign: 'center', padding: '4rem 1rem' }}>
-              <p style={{ color: 'var(--color-text-secondary)' }}>
-                Verifying your buyer session...
-              </p>
+              <p style={{ color: 'var(--color-text-secondary)' }}>Verifying your buyer session...</p>
             </div>
-          ) : !isAuthenticated || !profile ? (
+          ) : !isAuthenticated || !token || !profile ? (
             <div role="alert" style={{ textAlign: 'center', padding: '4rem 1rem' }}>
               <p style={{ color: 'var(--color-text-secondary)', marginBottom: '1.5rem' }}>
                 {BUYER_SIGN_IN_MESSAGE}
@@ -315,9 +313,7 @@ export default function CheckoutPage() {
             </div>
           ) : profile.role !== 'buyer' ? (
             <div role="alert" style={{ textAlign: 'center', padding: '4rem 1rem' }}>
-              <p style={{ color: 'var(--color-text-secondary)', marginBottom: '1.5rem' }}>
-                {NON_BUYER_CART_MESSAGE}
-              </p>
+              <p style={{ color: '#991b1b', marginBottom: '1.5rem' }}>{NON_BUYER_CART_MESSAGE}</p>
               <Link href="/browse" className={styles.continueBtn}>
                 Browse Catalogue
               </Link>

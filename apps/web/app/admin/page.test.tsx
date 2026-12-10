@@ -265,4 +265,88 @@ describe('AdminConsolePage Role Separation (apps/web/app/admin/page)', () => {
       );
     });
   });
+
+  it('loads Orders & Payments tab and advances confirmed order to shipped', async () => {
+    vi.spyOn(AuthContextModule, 'useAuth').mockReturnValue({
+      user: { id: 'sa1', email: 'storeadmin@craftsure.ai' } as unknown as User,
+      session: null,
+      profile: {
+        id: 'sa1',
+        email: 'storeadmin@craftsure.ai',
+        role: 'store_admin',
+        displayName: 'Store Admin',
+      },
+      artisanProfile: null,
+      token: 'jwt-store-admin-d1',
+      isLoading: false,
+      profileError: null,
+      isAuthenticated: true,
+      syncSessionProfile: vi.fn(),
+      refreshProfile: vi.fn(),
+      signInWithGoogle: vi.fn(),
+      signOut: vi.fn(),
+    });
+
+    vi.spyOn(api, 'getAdminVerifications').mockResolvedValue([]);
+    vi.spyOn(api, 'getAdminOrders').mockResolvedValue({
+      summary: {
+        totalOrders: 1,
+        pendingOrders: 0,
+        confirmedOrders: 1,
+        shippedOrders: 0,
+        deliveredOrders: 0,
+        cancelledOrders: 0,
+        paidRevenuePaise: 285000,
+        pendingPaymentCount: 0,
+      },
+      orders: [
+        {
+          id: 'CS-UP-2026-500001',
+          buyerId: 'b1',
+          buyerName: 'Ananya',
+          buyerEmail: 'ananya@example.in',
+          buyerPhone: '9876543210',
+          status: 'confirmed',
+          paymentMethod: 'razorpay',
+          paymentStatus: 'paid',
+          razorpayOrderId: 'order_1',
+          razorpayPaymentId: 'pay_1',
+          totalInPaise: 285000,
+          shippingCity: 'Lucknow',
+          shippingState: 'Uttar Pradesh',
+          shippingPincode: '226001',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          lineItems: [
+            {
+              productId: 'p1',
+              quantity: 1,
+              snapshotPriceInPaise: 285000,
+              snapshotTitle: 'Mulmul Chikankari Kurta',
+            },
+          ],
+        },
+      ],
+    });
+    const updateStatusSpy = vi.spyOn(api, 'updateAdminOrderStatus').mockResolvedValue({
+      id: 'CS-UP-2026-500001',
+      status: 'shipped',
+      paymentStatus: 'paid',
+    });
+
+    render(<AdminConsolePage />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /orders & payments/i }));
+
+    expect(await screen.findByRole('heading', { name: 'Order CS-UP-2026-500001' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /mark shipped/i }));
+    await waitFor(() => {
+      expect(updateStatusSpy).toHaveBeenCalledWith(
+        'CS-UP-2026-500001',
+        { status: 'shipped' },
+        'jwt-store-admin-d1',
+      );
+    });
+  });
 });

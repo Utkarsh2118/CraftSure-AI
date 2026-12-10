@@ -31,7 +31,9 @@ import {
   artisanProfilesTable,
   districtsTable,
   craftDefinitionsTable,
+  craftDistrictsTable,
   adminAuditLogsTable,
+  provenanceCertificatesTable,
 } from '../../database';
 
 export const productsRouter: Router = Router();
@@ -1687,6 +1689,165 @@ productsRouter.delete(
     }
   },
 );
+
+/**
+ * GET /api/products/:id/provenance
+ * Returns craft origin, district citation, artisan verification state, verification history,
+ * and active authenticity certificate (if issued). Never falsely labels unverified products.
+ */
+productsRouter.get('/:id/provenance', async (req: Request, res: Response) => {
+  const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
+  if (!isValidUuid(id)) {
+    res.status(400).json({
+      ok: false,
+      error: { code: 'VALIDATION_ERROR', message: 'Invalid product ID.' },
+    } satisfies ApiResponse<never>);
+    return;
+  }
+
+  try {
+    const rows = await db
+      .select({
+        product: productsTable,
+        artisan: artisanProfilesTable,
+        district: districtsTable,
+        craft: craftDefinitionsTable,
+      })
+      .from(productsTable)
+      .leftJoin(artisanProfilesTable, eq(productsTable.artisanId, artisanProfilesTable.id))
+      .leftJoin(districtsTable, eq(productsTable.districtId, districtsTable.id))
+      .leftJoin(craftDefinitionsTable, eq(productsTable.craftDefinitionId, craftDefinitionsTable.id))
+      .where(eq(productsTable.id, id));
+
+    const match = rows[0];
+    if (!match) {
+      res.status(404).json({
+        ok: false,
+        error: { code: 'PRODUCT_NOT_FOUND', message: `Product "${id}" not found.` },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const { product, artisan, district, craft } = match;
+    if (product.status !== 'active') {
+      const user = req.user;
+      const isAdmin = user?.role === 'store_admin' || user?.role === 'platform_admin';
+      let isOwner = false;
+      if (user && user.role === 'artisan' && product.artisanId) {
+        const ownArtisan = await resolveApprovedArtisan(user.id);
+        isOwner = Boolean(ownArtisan && ownArtisan.id === product.artisanId);
+      }
+      if (!isAdmin && !isOwner) {
+        res.status(404).json({
+          ok: false,
+          error: { code: 'PRODUCT_NOT_FOUND', message: `Product "${id}" not found.` },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+    }
+
+    const [craftDistrictLink] =
+      product.craftDefinitionId && product.districtId
+        ? await db
+            .select()
+            .from(craftDistrictsTable)
+            .where(
+              and(
+                eq(craftDistrictsTable.craftDefinitionId, product.craftDefinitionId),
+                eq(craftDistrictsTable.districtId, product.districtId),
+              ),
+            )
+        : [];
+
+    const certs = await db
+      .select()
+      .from(provenanceCertificatesTable)
+      .where(eq(provenanceCertificatesTable.productId, id))
+      .orderBy(desc(provenanceCertificatesTable.issuedAt));
+    const activeCert = certs.find((c) => c.status === 'active') ?? certs[0] ?? null;
+
+    const targetIds = [id, ...(artisan ? [artisan.id] : [])];
+    const auditHistory = await db
+      .select({
+        action: adminAuditLogsTable.action,
+        targetEntity: adminAuditLogsTable.targetEntity,
+        createdAt: adminAuditLogsTable.createdAt,
+      })
+      .from(adminAuditLogsTable)
+      .where(inArray(adminAuditLogsTable.targetId, targetIds))
+      .orderBy(desc(adminAuditLogsTable.createdAt));
+
+    const isVerifiedArtisan = Boolean(artisan && artisan.approvalStatus === 'approved');
+    const isGiCertified = Boolean(
+      isVerifiedArtisan &&
+        artisan?.giAuthorizationStatus === 'gi_authorized_user' &&
+        craft?.giRegistered &&
+        product.isGiCraftItem,
+    );
+
+    res.json({
+      ok: true,
+      data: {
+        productId: product.id,
+        isVerifiedArtisan,
+        isGiCertified,
+        attributionText: product.attributionText,
+        originDistrict: district?.name ?? product.originDistrict ?? null,
+        originCluster: product.originCluster ?? artisan?.clusterOrVillage ?? null,
+        districtSlug: district?.slug ?? null,
+        craft: craft
+          ? {
+              slug: craft.slug,
+              name: craft.name,
+              giRegistered: craft.giRegistered,
+              giRegistrationNumber: craft.giRegistrationNumber,
+            }
+          : null,
+        officialCitation: craftDistrictLink
+          ? {
+              sourceTitle: craftDistrictLink.sourceTitle,
+              sourceCitation: craftDistrictLink.sourceCitation,
+              isOdopRecognized: craftDistrictLink.isOdopRecognized,
+            }
+          : null,
+        artisan: artisan
+          ? {
+              id: artisan.id,
+              shopName: artisan.shopName,
+              approvalStatus: artisan.approvalStatus,
+              verificationTier: artisan.verificationTier,
+              giAuthorizationStatus: artisan.giAuthorizationStatus,
+              giAuthorizedUserNumber:
+                artisan.giAuthorizationStatus === 'gi_authorized_user'
+                  ? artisan.giAuthorizedUserNumber
+                  : null,
+            }
+          : null,
+        certificate: activeCert
+          ? {
+              id: activeCert.id,
+              certificateCode: activeCert.certificateCode,
+              status: activeCert.status,
+              provenanceHash: activeCert.provenanceHash,
+              issuedAt: activeCert.issuedAt.toISOString(),
+              revocationReason: activeCert.revocationReason,
+            }
+          : null,
+        verificationHistory: auditHistory.map((h) => ({
+          action: h.action,
+          targetEntity: h.targetEntity,
+          timestamp: h.createdAt.toISOString(),
+        })),
+      },
+    });
+  } catch (err) {
+    console.error('[Product Provenance Error]', (err as Error).message);
+    res.status(500).json({
+      ok: false,
+      error: { code: 'DATABASE_ERROR', message: 'Failed to load product provenance.' },
+    } satisfies ApiResponse<never>);
+  }
+});
 
 /**
  * GET /api/products/:id

@@ -1,12 +1,13 @@
 """Craft discovery prediction, embedding, and product indexing routes."""
 import base64
 from typing import Optional
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from models.schemas import (
     ProductIndexRequest,
     ProductIndexResponse,
     VisualSearchResponse,
 )
+from services.auth import verify_internal_api_key
 from services.craft_matcher import (
     InvalidImageError,
     ModelUnavailableError,
@@ -16,6 +17,39 @@ from services.craft_matcher import (
 from services.vision_engine import MAX_IMAGE_BYTES, fetch_image_bytes_for_indexing
 
 router = APIRouter(tags=["Predict"])
+
+_UPLOAD_CHUNK_SIZE = 64 * 1024
+
+
+async def _read_bounded_upload(
+    file: UploadFile,
+    max_bytes: int = MAX_IMAGE_BYTES,
+) -> bytes:
+    """Read an uploaded file in bounded chunks, rejecting payloads > max_bytes with 413."""
+    if file.size is not None and file.size > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail="Uploaded image exceeds the 5 MB limit.",
+        )
+
+    buffer = bytearray()
+    while True:
+        remaining = (max_bytes + 1) - len(buffer)
+        if remaining <= 0:
+            raise HTTPException(
+                status_code=413,
+                detail="Uploaded image exceeds the 5 MB limit.",
+            )
+        chunk = await file.read(min(_UPLOAD_CHUNK_SIZE, remaining))
+        if not chunk:
+            break
+        buffer.extend(chunk)
+        if len(buffer) > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail="Uploaded image exceeds the 5 MB limit.",
+            )
+    return bytes(buffer)
 
 
 def _decode_base64_image(data_b64: str) -> bytes:
@@ -29,7 +63,11 @@ def _decode_base64_image(data_b64: str) -> bytes:
     return decoded
 
 
-@router.post("/predict", response_model=VisualSearchResponse)
+@router.post(
+    "/predict",
+    response_model=VisualSearchResponse,
+    dependencies=[Depends(verify_internal_api_key)],
+)
 async def predict_craft(
     request: Request,
     file: Optional[UploadFile] = File(None),
@@ -41,9 +79,14 @@ async def predict_craft(
     k = topK
 
     if file is not None:
-        image_bytes = await file.read()
+        image_bytes = await _read_bounded_upload(file)
     elif request.headers.get("content-type", "").startswith("application/json"):
-        body = await request.json()
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Malformed JSON payload.") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="JSON payload must be an object.")
         b64 = body.get("imageBase64")
         if isinstance(b64, str) and b64.strip():
             try:
@@ -67,9 +110,9 @@ async def predict_craft(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-@router.post("/embed")
+@router.post("/embed", dependencies=[Depends(verify_internal_api_key)])
 async def embed_image(file: UploadFile = File(...)):
-    image_bytes = await file.read()
+    image_bytes = await _read_bounded_upload(file)
     try:
         vec = engine.preprocess_and_embed_image(image_bytes)
         return {
@@ -84,7 +127,11 @@ async def embed_image(file: UploadFile = File(...)):
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-@router.post("/index-products", response_model=ProductIndexResponse)
+@router.post(
+    "/index-products",
+    response_model=ProductIndexResponse,
+    dependencies=[Depends(verify_internal_api_key)],
+)
 def index_products(payload: ProductIndexRequest):
     resolved_items = []
     skipped_fetch = 0
