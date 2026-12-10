@@ -10,6 +10,9 @@ export interface AuthenticatedUser {
   readonly email: string;
   readonly role: UserRole;
   readonly displayName?: string;
+  readonly phone?: string | null;
+  readonly phoneVerified?: boolean;
+  readonly phoneVerifiedAt?: string | null;
 }
 
 declare global {
@@ -206,6 +209,9 @@ export async function authenticateToken(
     email: authUser.email ?? dbUser.email,
     role: userRole,
     displayName: dbUser.displayName,
+    phone: dbUser.phone ?? null,
+    phoneVerified: dbUser.phoneVerified ?? false,
+    phoneVerifiedAt: dbUser.phoneVerifiedAt ? dbUser.phoneVerifiedAt.toISOString() : null,
   };
 
   next();

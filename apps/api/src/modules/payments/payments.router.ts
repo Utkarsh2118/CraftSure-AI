@@ -3,6 +3,7 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import type { ApiResponse } from '@craftsure/shared-types';
 import { paymentsService, PaymentError } from './payments.service';
+import { OtpError } from '../otp';
 import { requireAuth } from '../../middleware/authenticate';
 import { requireExactRole } from '../../middleware/requireRole';
 
@@ -29,6 +30,8 @@ const createPaymentOrderSchema = z.object({
   shippingAddress: addressSchema,
   lineItems: z.array(lineItemSchema).min(1, 'Order must contain at least one item'),
   paymentMethod: z.string().optional().default('razorpay'),
+  checkoutOtpChallengeId: z.string().uuid(),
+  checkoutOtpToken: z.string().min(1),
 });
 
 const verifyPaymentSchema = z.object({
@@ -67,6 +70,13 @@ paymentsRouter.post('/create-order', requireAuth, requireExactRole('buyer'), asy
     };
     res.status(201).json(responseBody);
   } catch (err) {
+    if (err instanceof OtpError) {
+      res.status(err.status).json({
+        ok: false,
+        error: { code: err.code, message: err.message },
+      } satisfies ApiResponse<never>);
+      return;
+    }
     if (err instanceof PaymentError) {
       const errorBody: ApiResponse<never> = {
         ok: false,
@@ -112,6 +122,13 @@ paymentsRouter.post('/verify', requireAuth, requireExactRole('buyer'), async (re
     };
     res.status(200).json(responseBody);
   } catch (err) {
+    if (err instanceof OtpError) {
+      res.status(err.status).json({
+        ok: false,
+        error: { code: err.code, message: err.message },
+      } satisfies ApiResponse<never>);
+      return;
+    }
     if (err instanceof PaymentError) {
       const errorBody: ApiResponse<never> = {
         ok: false,
@@ -150,6 +167,13 @@ paymentsRouter.post('/webhook', async (req: Request, res: Response) => {
     };
     res.status(200).json(responseBody);
   } catch (err) {
+    if (err instanceof OtpError) {
+      res.status(err.status).json({
+        ok: false,
+        error: { code: err.code, message: err.message },
+      } satisfies ApiResponse<never>);
+      return;
+    }
     if (err instanceof PaymentError) {
       const errorBody: ApiResponse<never> = {
         ok: false,

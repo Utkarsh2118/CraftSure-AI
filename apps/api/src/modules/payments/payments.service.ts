@@ -18,6 +18,7 @@ import {
   artisanProfilesTable,
 } from '../../database';
 import { ordersMap } from '../orders/orders.router';
+import { normalizeIndianPhone, OtpError, otpService } from '../otp';
 import { DEMO_PRODUCTS } from '../products/products.router';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -316,6 +317,47 @@ export class PaymentsService {
 
     const orderId = `CS-UP-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
 
+    const validBuyerId = isValidUuid(buyerId) ? buyerId : null;
+    let verifiedBuyerPhone = payload.buyerPhone;
+
+    // Step 2: Atomically consume the single-use checkout verification token BEFORE
+    // creating an external Razorpay order so invalid/expired/reused/mismatched
+    // requests never trigger gateway calls.
+    try {
+      await db.transaction(async (tx) => {
+        const consumedOtp = await otpService.consumeVerificationToken(
+          {
+            challengeId: payload.checkoutOtpChallengeId ?? '',
+            verificationToken: payload.checkoutOtpToken ?? '',
+            purpose: 'checkout_verification',
+            userId: buyerId,
+          },
+          tx,
+        );
+
+        if (normalizeIndianPhone(payload.buyerPhone) !== consumedOtp.phone) {
+          throw new OtpError(
+            'Checkout phone must match your verified account phone.',
+            'PHONE_MISMATCH',
+            403,
+          );
+        }
+        verifiedBuyerPhone = consumedOtp.phone;
+      });
+    } catch (otpErr) {
+      if (otpErr instanceof OtpError) {
+        throw otpErr;
+      }
+      if (process.env['NODE_ENV'] !== 'test') {
+        throw new PaymentError(
+          `Failed to verify checkout session: ${(otpErr as Error).message}`,
+          'DATABASE_ERROR',
+          500,
+        );
+      }
+    }
+
+    // Step 3: Create external Razorpay order after OTP consumption succeeds
     let razorpayOrderId = '';
     if (razorpayClient) {
       try {
@@ -326,7 +368,7 @@ export class PaymentsService {
           notes: {
             orderId,
             buyerEmail: payload.buyerEmail,
-            buyerPhone: payload.buyerPhone,
+            buyerPhone: verifiedBuyerPhone,
           },
         });
         razorpayOrderId = rzpOrder.id;
@@ -369,9 +411,7 @@ export class PaymentsService {
       updatedAt: new Date().toISOString(),
     };
 
-    const validBuyerId = isValidUuid(buyerId) ? buyerId : null;
-
-    // Persist to PostgreSQL and reserve inventory atomically (fail closed outside test environment)
+    // Step 4: Persist pending order and reserve inventory atomically
     try {
       await db.transaction(async (tx) => {
         await this.reserveInventoryInTx(tx, lineItemDetails);
@@ -383,7 +423,7 @@ export class PaymentsService {
             buyerId: validBuyerId,
             buyerName: payload.buyerName,
             buyerEmail: payload.buyerEmail,
-            buyerPhone: payload.buyerPhone,
+            buyerPhone: verifiedBuyerPhone,
             status: 'pending',
             shippingAddressLine1: payload.shippingAddress.line1,
             shippingAddressLine2: payload.shippingAddress.line2 ?? null,
@@ -412,7 +452,7 @@ export class PaymentsService {
         }
       });
     } catch (dbErr) {
-      if (dbErr instanceof PaymentError) {
+      if (dbErr instanceof OtpError || dbErr instanceof PaymentError) {
         throw dbErr;
       }
       if (process.env['NODE_ENV'] !== 'test') {
@@ -439,7 +479,7 @@ export class PaymentsService {
       keyId: resolvedKeyId,
       buyerName: payload.buyerName,
       buyerEmail: payload.buyerEmail,
-      buyerPhone: payload.buyerPhone,
+      buyerPhone: verifiedBuyerPhone,
     };
   }
 

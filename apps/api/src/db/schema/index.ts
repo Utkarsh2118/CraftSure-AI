@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   pgTable,
   uuid,
@@ -8,6 +9,7 @@ import {
   pgEnum,
   index,
   uniqueIndex,
+  check,
 } from 'drizzle-orm/pg-core';
 
 // ── Enums ─────────────────────────────────────────────────────────────────────
@@ -84,15 +86,30 @@ export const craftTypeEnum = pgEnum('craft_type', ['chikankari', 'zardozi', 'kas
 
 // ── Users ─────────────────────────────────────────────────────────────────────
 
-export const users = pgTable('users', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  email: text('email').notNull().unique(),
-  role: userRoleEnum('role').notNull().default('buyer'),
-  displayName: text('display_name').notNull(),
-  avatarUrl: text('avatar_url'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const users = pgTable(
+  'users',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    email: text('email').notNull().unique(),
+    phone: text('phone'),
+    phoneVerified: boolean('phone_verified').notNull().default(false),
+    phoneVerifiedAt: timestamp('phone_verified_at', { withTimezone: true }),
+    role: userRoleEnum('role').notNull().default('buyer'),
+    displayName: text('display_name').notNull(),
+    avatarUrl: text('avatar_url'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    phoneVerifiedUnique: uniqueIndex('users_phone_verified_unique')
+      .on(table.phone)
+      .where(sql`${table.phone} IS NOT NULL AND ${table.phoneVerified} = true`),
+    phoneFormatCheck: check(
+      'users_phone_e164_check',
+      sql`${table.phone} IS NULL OR ${table.phone} ~ '^\\+91[0-9]{10}$'`,
+    ),
+  }),
+);
 
 // ── Districts ─────────────────────────────────────────────────────────────────
 
@@ -426,6 +443,52 @@ export const orderItems = pgTable(
   },
   (table) => ({
     orderIdx: index('order_items_order_idx').on(table.orderId),
+  }),
+);
+
+// ── OTP Challenges ────────────────────────────────────────────────────────────
+
+export const otpChallenges = pgTable(
+  'otp_challenges',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    purpose: text('purpose').notNull(), // 'buyer_registration' | 'checkout_verification'
+    userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    phone: text('phone').notNull(),
+    email: text('email'),
+    codeHash: text('code_hash').notNull(),
+    attempts: integer('attempts').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(5),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    verifiedAt: timestamp('verified_at', { withTimezone: true }),
+    verificationTokenHash: text('verification_token_hash'),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    phonePurposeCreatedIdx: index('otp_challenges_phone_purpose_created_idx').on(
+      table.phone,
+      table.purpose,
+      table.createdAt,
+    ),
+    userPurposeCreatedIdx: index('otp_challenges_user_purpose_created_idx').on(
+      table.userId,
+      table.purpose,
+      table.createdAt,
+    ),
+    attemptsNonNegativeCheck: check('otp_challenges_attempts_check', sql`${table.attempts} >= 0`),
+    maxAttemptsPositiveCheck: check(
+      'otp_challenges_max_attempts_check',
+      sql`${table.maxAttempts} > 0`,
+    ),
+    purposeCheck: check(
+      'otp_challenges_purpose_check',
+      sql`${table.purpose} IN ('buyer_registration', 'checkout_verification')`,
+    ),
+    userIdByPurposeCheck: check(
+      'otp_challenges_user_purpose_check',
+      sql`(${table.purpose} = 'buyer_registration') OR (${table.purpose} = 'checkout_verification' AND ${table.userId} IS NOT NULL)`,
+    ),
   }),
 );
 

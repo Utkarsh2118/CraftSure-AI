@@ -99,3 +99,58 @@ export async function verifySupabaseToken(token: string): Promise<SupabaseAuthRe
     };
   }
 }
+
+export interface CreateSupabaseBuyerParams {
+  readonly email: string;
+  readonly password: string;
+  readonly displayName: string;
+}
+
+/**
+ * Creates a Supabase Auth user via the server-side service-role client after OTP verification.
+ */
+export async function createSupabaseBuyerUser(
+  params: CreateSupabaseBuyerParams,
+): Promise<{ readonly id: string; readonly email: string }> {
+  if (!supabaseStorageClient) {
+    throw new Error('AUTH_CONFIG_ERROR: Supabase service role client is not configured.');
+  }
+
+  const { data, error } = await supabaseStorageClient.auth.admin.createUser({
+    email: params.email,
+    password: params.password,
+    email_confirm: true,
+    user_metadata: {
+      full_name: params.displayName,
+    },
+  });
+
+  if (error || !data.user) {
+    throw new Error(error?.message || 'Failed to create buyer auth account.');
+  }
+
+  return {
+    id: data.user.id,
+    email: data.user.email ?? params.email,
+  };
+}
+
+/**
+ * Best-effort cleanup of a newly created Supabase Auth user if DB persistence fails.
+ */
+export async function deleteSupabaseAuthUser(userId: string): Promise<void> {
+  if (!supabaseStorageClient) return;
+  try {
+    const { error } = await supabaseStorageClient.auth.admin.deleteUser(userId);
+    if (error) {
+      console.warn(
+        `[Supabase Auth Cleanup Warning] Failed to delete orphaned user ${userId}: ${error.message}`,
+      );
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unknown cleanup error';
+    console.warn(
+      `[Supabase Auth Cleanup Warning] Failed to delete orphaned user ${userId}: ${message}`,
+    );
+  }
+}

@@ -5,6 +5,7 @@ import { createApp } from '../../app';
 import { db } from '../../database';
 import * as supabaseLib from '../../lib/supabase';
 import { ordersMap } from '../orders/orders.router';
+import { otpService } from '../otp';
 import { razorpayClient } from './payments.service';
 import { env } from '../../config/env';
 
@@ -21,6 +22,13 @@ describe('Payments API Routes (/api/payments)', () => {
         where: vi.fn().mockResolvedValue([]),
       })),
     })) as unknown as typeof db.select);
+
+    vi.spyOn(otpService, 'consumeVerificationToken').mockResolvedValue({
+      challengeId: '00000000-0000-4000-8000-000000000099',
+      phone: '+919876543210',
+      email: null,
+      userId: 'user-buyer-01',
+    });
 
     vi.spyOn(db, 'transaction').mockImplementation(async (callback) => {
       const mockTx = {
@@ -63,6 +71,8 @@ describe('Payments API Routes (/api/payments)', () => {
           buyerName: 'Ananya Sharma',
           buyerEmail: 'ananya@example.com',
           buyerPhone: '9876543210',
+          checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+          checkoutOtpToken: 'test-checkout-otp-token',
           shippingAddress: {
             line1: '14, Civil Lines',
             city: 'Prayagraj',
@@ -100,6 +110,8 @@ describe('Payments API Routes (/api/payments)', () => {
           buyerName: 'Ravi Kumar',
           buyerEmail: 'ravi@example.com',
           buyerPhone: '9876543210',
+          checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+          checkoutOtpToken: 'test-checkout-otp-token',
           shippingAddress: {
             line1: 'Station Road',
             city: 'Gorakhpur',
@@ -128,6 +140,8 @@ describe('Payments API Routes (/api/payments)', () => {
           buyerName: 'Test Buyer',
           buyerEmail: 'buyer@example.com',
           buyerPhone: '9876543210',
+          checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+          checkoutOtpToken: 'test-checkout-otp-token',
           shippingAddress: {
             line1: '123 Fake Street',
             city: 'Lucknow',
@@ -155,6 +169,8 @@ describe('Payments API Routes (/api/payments)', () => {
           buyerName: 'Test Buyer',
           buyerEmail: 'buyer@example.com',
           buyerPhone: '9876543210',
+          checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+          checkoutOtpToken: 'test-checkout-otp-token',
           shippingAddress: {
             line1: '123 Fake Street',
             city: 'Lucknow',
@@ -179,6 +195,8 @@ describe('Payments API Routes (/api/payments)', () => {
           buyerName: 'Pooja Verma',
           buyerEmail: 'pooja@example.com',
           buyerPhone: '9876543210',
+          checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+          checkoutOtpToken: 'test-checkout-otp-token',
           shippingAddress: {
             line1: 'Civil Lines',
             city: 'Varanasi',
@@ -231,6 +249,8 @@ describe('Payments API Routes (/api/payments)', () => {
           buyerName: 'Pooja Verma',
           buyerEmail: 'pooja@example.com',
           buyerPhone: '9876543210',
+          checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+          checkoutOtpToken: 'test-checkout-otp-token',
           shippingAddress: {
             line1: 'Civil Lines',
             city: 'Varanasi',
@@ -270,6 +290,8 @@ describe('Payments API Routes (/api/payments)', () => {
           buyerName: 'Pooja Verma',
           buyerEmail: 'pooja@example.com',
           buyerPhone: '9876543210',
+          checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+          checkoutOtpToken: 'test-checkout-otp-token',
           shippingAddress: {
             line1: 'Civil Lines',
             city: 'Varanasi',
@@ -322,6 +344,8 @@ describe('Payments API Routes (/api/payments)', () => {
           buyerName: 'Expensive Buyer',
           buyerEmail: 'expensive@example.com',
           buyerPhone: '9876543210',
+          checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+          checkoutOtpToken: 'test-checkout-otp-token',
           shippingAddress: {
             line1: 'Civil Lines',
             city: 'Varanasi',
@@ -338,6 +362,8 @@ describe('Payments API Routes (/api/payments)', () => {
           buyerName: 'Cheap Buyer',
           buyerEmail: 'cheap@example.com',
           buyerPhone: '9876543210',
+          checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+          checkoutOtpToken: 'test-checkout-otp-token',
           shippingAddress: {
             line1: 'Civil Lines',
             city: 'Varanasi',
@@ -428,6 +454,8 @@ describe('Payments API Routes (/api/payments)', () => {
           buyerName: 'Owner Buyer',
           buyerEmail: 'owner@example.com',
           buyerPhone: '9876543210',
+          checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+          checkoutOtpToken: 'test-checkout-otp-token',
           shippingAddress: {
             line1: '14, Civil Lines',
             city: 'Prayagraj',
@@ -515,6 +543,8 @@ describe('Payments API Routes (/api/payments)', () => {
           buyerName: 'Webhook Buyer',
           buyerEmail: 'webhook@example.com',
           buyerPhone: '9876543210',
+          checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+          checkoutOtpToken: 'test-checkout-otp-token',
           shippingAddress: {
             line1: 'Mall Road',
             city: 'Kanpur',
@@ -589,6 +619,8 @@ describe('Payments API Routes (/api/payments)', () => {
           buyerName: 'Pooja Verma',
           buyerEmail: 'pooja@example.com',
           buyerPhone: '9876543210',
+          checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+          checkoutOtpToken: 'test-checkout-otp-token',
           shippingAddress: {
             line1: 'Civil Lines',
             city: 'Varanasi',
@@ -663,6 +695,8 @@ describe('Payments API Routes (/api/payments)', () => {
           buyerName: 'Webhook DB Fail Buyer',
           buyerEmail: 'webhook-dbfail@example.com',
           buyerPhone: '9876543210',
+          checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+          checkoutOtpToken: 'test-checkout-otp-token',
           shippingAddress: {
             line1: 'Mall Road',
             city: 'Kanpur',
@@ -782,6 +816,8 @@ describe('Payments API Routes (/api/payments)', () => {
         buyerName: 'Ananya Sharma',
         buyerEmail: 'ananya@example.com',
         buyerPhone: '9876543210',
+          checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+          checkoutOtpToken: 'test-checkout-otp-token',
         shippingAddress: {
           line1: '14, Civil Lines',
           city: 'Prayagraj',

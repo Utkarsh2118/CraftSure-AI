@@ -15,6 +15,11 @@ export interface AppConfig {
   readonly RAZORPAY_KEY_ID: string;
   readonly RAZORPAY_KEY_SECRET: string;
   readonly RAZORPAY_WEBHOOK_SECRET: string;
+  readonly OTP_PEPPER_SECRET: string;
+  readonly SMS_PROVIDER: string;
+  readonly SMS_PROVIDER_API_KEY: string;
+  readonly SMS_PROVIDER_SENDER_ID: string;
+  readonly SMS_PROVIDER_TEMPLATE_ID: string;
 }
 
 export const env: AppConfig = {
@@ -28,5 +33,10 @@ export const env: AppConfig = {
   RAZORPAY_KEY_ID: process.env['RAZORPAY_KEY_ID'] ?? '',
   RAZORPAY_KEY_SECRET: process.env['RAZORPAY_KEY_SECRET'] ?? '',
   RAZORPAY_WEBHOOK_SECRET: process.env['RAZORPAY_WEBHOOK_SECRET'] ?? '',
+  OTP_PEPPER_SECRET: process.env['OTP_PEPPER_SECRET'] ?? '',
+  SMS_PROVIDER: process.env['SMS_PROVIDER'] ?? '',
+  SMS_PROVIDER_API_KEY: process.env['SMS_PROVIDER_API_KEY'] ?? '',
+  SMS_PROVIDER_SENDER_ID: process.env['SMS_PROVIDER_SENDER_ID'] ?? '',
+  SMS_PROVIDER_TEMPLATE_ID: process.env['SMS_PROVIDER_TEMPLATE_ID'] ?? '',
 };
 

@@ -108,6 +108,8 @@ export interface CreatePaymentOrderRequest {
     readonly quantity: number;
   }>;
   readonly paymentMethod?: string | undefined;
+  readonly checkoutOtpChallengeId?: string | undefined;
+  readonly checkoutOtpToken?: string | undefined;
 }
 
 export interface CreatePaymentOrderResponse {
@@ -133,4 +135,73 @@ export interface VerifyPaymentResponse {
   readonly orderId: string;
   readonly status: string;
   readonly paymentStatus: string;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Buyer Phone OTP Verification
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type OtpChallengePurpose = 'buyer_registration' | 'checkout_verification';
+
+export interface SendRegistrationOtpRequest {
+  readonly email: string;
+  readonly phone: string; // Normalized E.164 (+91XXXXXXXXXX)
+}
+
+export interface SendRegistrationOtpResponse {
+  readonly challengeId: string;
+  readonly phone: string;
+  readonly expiresAt: string; // ISO 8601
+}
+
+export interface VerifyRegistrationOtpRequest {
+  readonly challengeId: string;
+  readonly phone: string;
+  readonly otp: string;
+  readonly email: string;
+  readonly password: string;
+  readonly displayName: string;
+}
+
+export interface SendPhoneLinkOtpRequest {
+  readonly phone: string; // Normalized E.164 (+91XXXXXXXXXX)
+}
+
+export interface VerifyPhoneLinkOtpRequest {
+  readonly challengeId: string;
+  readonly phone: string;
+  readonly otp: string;
+}
+
+export interface SendCheckoutOtpResponse {
+  readonly challengeId: string;
+  readonly maskedPhone: string;
+  readonly expiresAt: string; // ISO 8601
+}
+
+export interface VerifyCheckoutOtpRequest {
+  readonly challengeId: string;
+  readonly otp: string;
+}
+
+export interface VerifyCheckoutOtpResponse {
+  readonly verified: boolean;
+  readonly checkoutOtpToken: string;
+  readonly expiresAt: string; // ISO 8601
+}
+
+export interface VerifyRegistrationOtpResponse {
+  readonly verified: boolean;
+  readonly challengeId: string;
+  readonly phone: string;
+  readonly registrationToken: string;
+  readonly expiresAt: string; // ISO 8601
+}
+
+export interface CompleteRegistrationRequest {
+  readonly challengeId: string;
+  readonly registrationToken: string;
+  readonly email: string;
+  readonly password: string;
+  readonly displayName: string;
 }

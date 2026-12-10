@@ -4,6 +4,7 @@ import { createApp } from '../../app';
 import { db } from '../../database';
 import * as supabaseLib from '../../lib/supabase';
 import { paymentsService } from '../payments/payments.service';
+import { otpService } from '../otp';
 import { ordersMap } from './orders.router';
 
 describe('Orders API routes with PostgreSQL Persistence & Security', () => {
@@ -24,6 +25,13 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
         orderBy: vi.fn().mockResolvedValue([]),
       })),
     })) as unknown as typeof db.select);
+
+    vi.spyOn(otpService, 'consumeVerificationToken').mockResolvedValue({
+      challengeId: '00000000-0000-4000-8000-000000000099',
+      phone: '+919876543210',
+      email: null,
+      userId: 'user-buyer-01',
+    });
 
     vi.spyOn(db, 'transaction').mockImplementation(async (callback) => {
       const mockTx = {
@@ -73,6 +81,8 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
       buyerName: 'Rahul Verma',
       buyerEmail: 'rahul@example.in',
       buyerPhone: '9876543210',
+      checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+      checkoutOtpToken: 'test-checkout-otp-token',
       shippingAddress: {
         line1: '10, Station Road',
         city: 'Lucknow',
@@ -101,6 +111,8 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
         buyerName: 'Ananya Sharma',
         buyerEmail: 'ananya@example.in',
         buyerPhone: '9876543210',
+      checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+      checkoutOtpToken: 'test-checkout-otp-token',
         shippingAddress: {
           line1: '14, Civil Lines',
           city: 'Prayagraj',
@@ -139,6 +151,8 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
         buyerName: 'Ananya Sharma',
         buyerEmail: 'ananya@example.in',
         buyerPhone: '9876543210',
+      checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+      checkoutOtpToken: 'test-checkout-otp-token',
         shippingAddress: {
           line1: '14, Civil Lines',
           city: 'Prayagraj',
@@ -171,6 +185,8 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
         buyerName: 'Ananya Sharma',
         buyerEmail: 'ananya@example.in',
         buyerPhone: '9876543210',
+      checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+      checkoutOtpToken: 'test-checkout-otp-token',
         shippingAddress: {
           line1: '14, Civil Lines',
           city: 'Prayagraj',
@@ -193,6 +209,8 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
         buyerName: 'Ananya Sharma',
         buyerEmail: 'ananya@example.in',
         buyerPhone: '9876543210',
+      checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+      checkoutOtpToken: 'test-checkout-otp-token',
         shippingAddress: {
           line1: '14, Civil Lines',
           city: 'Prayagraj',
@@ -219,6 +237,8 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
           buyerName: 'Ananya Sharma',
           buyerEmail: 'ananya@example.in',
           buyerPhone: '9876543210',
+      checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+      checkoutOtpToken: 'test-checkout-otp-token',
           shippingAddress: {
             line1: '14, Civil Lines',
             city: 'Prayagraj',
@@ -273,6 +293,8 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
         buyerName: 'Ananya Sharma',
         buyerEmail: 'ananya@example.in',
         buyerPhone: '9876543210',
+      checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+      checkoutOtpToken: 'test-checkout-otp-token',
         shippingAddress: {
           line1: '14, Civil Lines',
           city: 'Prayagraj',
@@ -293,7 +315,9 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
       .send({
         buyerName: 'Amitabh Kumar',
         buyerEmail: 'amitabh@example.in',
-        buyerPhone: '9876543211',
+        buyerPhone: '9876543210',
+        checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+        checkoutOtpToken: 'test-checkout-otp-token',
         shippingAddress: {
           line1: 'Plot 42, Gomti Nagar',
           city: 'Lucknow',
@@ -327,6 +351,8 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
         buyerName: 'Ananya Sharma',
         buyerEmail: 'ananya@example.in',
         buyerPhone: '9876543210',
+      checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+      checkoutOtpToken: 'test-checkout-otp-token',
         shippingAddress: {
           line1: '14, Civil Lines',
           city: 'Prayagraj',
@@ -392,6 +418,13 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
       status: 'active',
     });
 
+    vi.spyOn(otpService, 'consumeVerificationToken').mockResolvedValue({
+      challengeId: '00000000-0000-4000-8000-000000000099',
+      phone: '+919876543210',
+      email: null,
+      userId: 'user-buyer-01',
+    });
+
     vi.spyOn(db, 'transaction').mockImplementation(async (callback) => {
       const mockTx = {
         update: vi.fn().mockReturnValue({
@@ -412,6 +445,8 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
         buyerName: 'Ananya Sharma',
         buyerEmail: 'ananya@example.in',
         buyerPhone: '9876543210',
+      checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+      checkoutOtpToken: 'test-checkout-otp-token',
         shippingAddress: {
           line1: '14, Civil Lines',
           city: 'Prayagraj',
@@ -501,6 +536,8 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
       buyerName: 'Ananya Sharma',
       buyerEmail: 'ananya@example.in',
       buyerPhone: '9876543210',
+      checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+      checkoutOtpToken: 'test-checkout-otp-token',
       shippingAddress: {
         line1: '14, Civil Lines',
         city: 'Prayagraj',
