@@ -9,6 +9,7 @@ import {
   signOut as terminateSession,
 } from '../supabase/client';
 import { api, ApiClientError } from '../api/client';
+import { useCartStore } from '../store/cart';
 
 export interface AuthProfile {
   id: string;
@@ -95,6 +96,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setProfile(syncedProfile);
       setArtisanProfile(syncedArtisan);
       setProfileError(null);
+      useCartStore.getState().syncBuyerSession(syncedProfile.id, syncedProfile.role);
       return { profile: syncedProfile, artisanProfile: syncedArtisan };
     } catch (err) {
       if (syncId !== latestSyncIdRef.current) {
@@ -105,6 +107,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // and NEVER silently downgrade an admin/artisan to 'buyer' when /api/auth/me fails.
       setProfile(null);
       setArtisanProfile(null);
+      useCartStore.getState().syncBuyerSession(null, null);
       setProfileError(
         err instanceof Error
           ? err.message
@@ -146,6 +149,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setProfile(null);
         setArtisanProfile(null);
         setProfileError(null);
+        useCartStore.getState().syncBuyerSession(null, null);
         setIsLoading(false);
       }
     });
@@ -167,6 +171,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setProfile(null);
         setArtisanProfile(null);
         setProfileError(null);
+        useCartStore.getState().syncBuyerSession(null, null);
       }
       if (mounted) {
         setIsLoading(false);
@@ -192,6 +197,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setArtisanProfile(null);
     setToken(null);
     setProfileError(null);
+    useCartStore.getState().syncBuyerSession(null, null);
   };
 
   return (

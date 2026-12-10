@@ -4,10 +4,13 @@ import Link from 'next/link';
 import { Trash2, ArrowRight, ShoppingBag } from 'lucide-react';
 import { Header } from '@/components/layout/Header/Header';
 import { useCartStore } from '@/lib/store/cart';
+import { useAuth } from '@/lib/auth/AuthContext';
+import { BUYER_SIGN_IN_MESSAGE, NON_BUYER_CART_MESSAGE } from '@/lib/auth/useBuyerCartGuard';
 import { formatPaise } from '@/lib/utils/currency';
 import styles from './page.module.css';
 
 export default function CartPage() {
+  const { isAuthenticated, isLoading, profile } = useAuth();
   const items = useCartStore((state) => state.items);
   const updateQuantity = useCartStore((state) => state.updateQuantity);
   const removeItem = useCartStore((state) => state.removeItem);
@@ -24,7 +27,34 @@ export default function CartPage() {
             <h1 className={styles.title}>Your Shopping Cart</h1>
           </header>
 
-          {items.length === 0 ? (
+          {isLoading ? (
+            <div className={styles.emptyBox}>
+              <p className={styles.emptyDesc}>Verifying your buyer session...</p>
+            </div>
+          ) : !isAuthenticated || !profile ? (
+            <div className={styles.emptyBox} role="alert">
+              <ShoppingBag size={48} style={{ color: 'var(--color-text-muted)', marginBottom: 'var(--space-4)' }} aria-hidden="true" />
+              <h2 className={styles.emptyTitle}>Buyer sign-in required</h2>
+              <p className={styles.emptyDesc}>{BUYER_SIGN_IN_MESSAGE}</p>
+              <Link
+                href={`/auth/sign-in?returnUrl=%2Fcart&message=${encodeURIComponent(BUYER_SIGN_IN_MESSAGE)}`}
+                className={styles.shopLink}
+              >
+                Sign in as Buyer
+                <ArrowRight size={16} aria-hidden="true" />
+              </Link>
+            </div>
+          ) : profile.role !== 'buyer' ? (
+            <div className={styles.emptyBox} role="alert">
+              <ShoppingBag size={48} style={{ color: 'var(--color-text-muted)', marginBottom: 'var(--space-4)' }} aria-hidden="true" />
+              <h2 className={styles.emptyTitle}>Buyer account required</h2>
+              <p className={styles.emptyDesc}>{NON_BUYER_CART_MESSAGE}</p>
+              <Link href="/browse" className={styles.shopLink}>
+                Explore Regional Catalogue
+                <ArrowRight size={16} aria-hidden="true" />
+              </Link>
+            </div>
+          ) : items.length === 0 ? (
             <div className={styles.emptyBox}>
               <ShoppingBag size={48} style={{ color: 'var(--color-text-muted)', marginBottom: 'var(--space-4)' }} aria-hidden="true" />
               <h2 className={styles.emptyTitle}>Your cart is currently empty</h2>

@@ -447,8 +447,15 @@ export class PaymentsService {
    * Verifies Razorpay HMAC SHA256 payment signature using timing-safe comparison.
    * Updates order payment status idempotently.
    */
-  public async verifyPayment(payload: VerifyPaymentRequest): Promise<VerifyPaymentResponse> {
+  public async verifyPayment(
+    payload: VerifyPaymentRequest,
+    buyerId: string,
+  ): Promise<VerifyPaymentResponse> {
     const { orderId, razorpayOrderId, razorpayPaymentId, razorpaySignature } = payload;
+
+    if (!buyerId) {
+      throw new PaymentError('Authentication required.', 'UNAUTHORIZED', 401);
+    }
 
     if (!orderId || !razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
       throw new PaymentError('Missing required payment verification parameters.', 'INVALID_PARAMETERS', 400);
@@ -495,6 +502,14 @@ export class PaymentsService {
 
     if (!existingOrder) {
       throw new PaymentError(`Order "${orderId}" not found.`, 'ORDER_NOT_FOUND', 404);
+    }
+
+    if (existingOrder.buyerId !== buyerId) {
+      throw new PaymentError(
+        'You do not have permission to verify payment for this order.',
+        'FORBIDDEN',
+        403,
+      );
     }
 
     // Bind Razorpay order ID strictly to the application order record

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Product } from '@craftsure/shared-types';
+import type { Product, UserRole } from '@craftsure/shared-types';
 
 export interface CartItem {
   readonly product: Product;
@@ -9,7 +9,9 @@ export interface CartItem {
 interface CartStore {
   readonly items: CartItem[];
   readonly wishlistIds: string[];
-  readonly addItem: (product: Product, quantity?: number) => void;
+  readonly authorizedBuyerId: string | null;
+  readonly syncBuyerSession: (userId: string | null, role: UserRole | null) => void;
+  readonly addItem: (product: Product, quantity?: number) => boolean;
   readonly removeItem: (productId: string) => void;
   readonly updateQuantity: (productId: string, quantity: number) => void;
   readonly clearCart: () => void;
@@ -26,8 +28,25 @@ interface CartStore {
 export const useCartStore = create<CartStore>((set, get) => ({
   items: [],
   wishlistIds: [],
+  authorizedBuyerId: null,
+
+  syncBuyerSession: (userId: string | null, role: UserRole | null) => {
+    const cleanId = userId?.trim() || null;
+    if (role === 'buyer' && cleanId) {
+      set((state) =>
+        state.authorizedBuyerId === cleanId
+          ? state
+          : { authorizedBuyerId: cleanId, items: [] },
+      );
+      return;
+    }
+    set({ authorizedBuyerId: null, items: [] });
+  },
 
   addItem: (product: Product, quantity = 1) => {
+    if (!get().authorizedBuyerId) {
+      return false;
+    }
     set((state) => {
       const existing = state.items.find((item) => item.product.id === product.id);
       if (existing) {
@@ -43,6 +62,7 @@ export const useCartStore = create<CartStore>((set, get) => ({
         items: [...state.items, { product, quantity }],
       };
     });
+    return true;
   },
 
   removeItem: (productId: string) => {

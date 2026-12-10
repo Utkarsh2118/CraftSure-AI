@@ -7,6 +7,7 @@ import * as AuthContextModule from '@/lib/auth/AuthContext';
 import { useCartStore } from '@/lib/store/cart';
 import { api } from '@/lib/api/client';
 import { PRODUCTS } from '@/lib/data/catalogue';
+import { BUYER_SIGN_IN_MESSAGE, NON_BUYER_CART_MESSAGE } from '@/lib/auth/useBuyerCartGuard';
 
 vi.mock('@/components/layout/Header/Header', () => ({
   Header: () => <header data-testid="mock-header" />,
@@ -142,5 +143,60 @@ describe('CheckoutPage Payment & Auth Security (apps/web/app/checkout/page)', ()
       expect(createOrderSpy).toHaveBeenCalledWith(expect.any(Object), 'jwt-buyer-cod');
     });
     expect(await screen.findByText(/order confirmed!/i)).toBeInTheDocument();
+  });
+
+  it('blocks guest users with a sign-in prompt and hides checkout submission', () => {
+    vi.spyOn(AuthContextModule, 'useAuth').mockReturnValue({
+      user: null,
+      session: null,
+      profile: null,
+      artisanProfile: null,
+      token: null,
+      isLoading: false,
+      profileError: null,
+      isAuthenticated: false,
+      syncSessionProfile: vi.fn(),
+      refreshProfile: vi.fn(),
+      signInWithGoogle: vi.fn(),
+      signOut: vi.fn(),
+    });
+
+    render(<CheckoutPage />);
+    expect(screen.getByRole('alert')).toHaveTextContent(BUYER_SIGN_IN_MESSAGE);
+    expect(screen.getByRole('link', { name: /sign in as buyer/i })).toHaveAttribute(
+      'href',
+      expect.stringContaining('/auth/sign-in?returnUrl=%2Fcheckout'),
+    );
+    expect(
+      screen.queryByRole('button', { name: /pay with razorpay|place cash on delivery order/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('blocks non-buyer roles (artisan) from checking out', () => {
+    vi.spyOn(AuthContextModule, 'useAuth').mockReturnValue({
+      user: null,
+      session: null,
+      profile: {
+        id: 'u-art-1',
+        email: 'artisan@craftsure.ai',
+        role: 'artisan',
+        displayName: 'Master Weaver',
+      },
+      artisanProfile: null,
+      token: 'jwt-artisan',
+      isLoading: false,
+      profileError: null,
+      isAuthenticated: true,
+      syncSessionProfile: vi.fn(),
+      refreshProfile: vi.fn(),
+      signInWithGoogle: vi.fn(),
+      signOut: vi.fn(),
+    });
+
+    render(<CheckoutPage />);
+    expect(screen.getByRole('alert')).toHaveTextContent(NON_BUYER_CART_MESSAGE);
+    expect(
+      screen.queryByRole('button', { name: /pay with razorpay|place cash on delivery order/i }),
+    ).not.toBeInTheDocument();
   });
 });

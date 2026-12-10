@@ -5,6 +5,7 @@ import { and, eq, desc, inArray } from 'drizzle-orm';
 import type { ApiResponse, Order, OrderLineItem, OrderStatus } from '@craftsure/shared-types';
 import { db, ordersTable, orderItemsTable, usersTable } from '../../database';
 import { requireAuth } from '../../middleware/authenticate';
+import { requireExactRole } from '../../middleware/requireRole';
 import { paymentsService, PaymentError } from '../payments/payments.service';
 
 export const ordersRouter: Router = Router();
@@ -47,7 +48,7 @@ const createOrderSchema = z.object({
  * Creates an immutable order in the ledger with integer paise snapshot pricing.
  * Persists to PostgreSQL via Drizzle ORM transactions with fallback resilience.
  */
-ordersRouter.post('/', async (req: Request, res: Response) => {
+ordersRouter.post('/', requireAuth, requireExactRole('buyer'), async (req: Request, res: Response) => {
   const parseResult = createOrderSchema.safeParse(req.body);
   if (!parseResult.success) {
     const errorBody: ApiResponse<never> = {
@@ -104,7 +105,7 @@ ordersRouter.post('/', async (req: Request, res: Response) => {
 
   const order: Order = {
     id: orderId,
-    buyerId: req.user?.id ?? 'guest-buyer',
+    buyerId: req.user!.id,
     lineItems: orderLineItems,
     status: 'confirmed',
     paymentMethod: data.paymentMethod,
@@ -125,7 +126,7 @@ ordersRouter.post('/', async (req: Request, res: Response) => {
   // Attempt Drizzle PostgreSQL persistence inside database transaction
   let persistedInDb = false;
   try {
-    const validBuyerId = isValidUuid(req.user?.id) ? req.user.id : null;
+    const validBuyerId = isValidUuid(req.user!.id) ? req.user!.id : null;
 
     await db.transaction(async (tx) => {
       // Atomically reserve/decrement inventory before creating the order

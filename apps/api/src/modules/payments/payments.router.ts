@@ -3,6 +3,8 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import type { ApiResponse } from '@craftsure/shared-types';
 import { paymentsService, PaymentError } from './payments.service';
+import { requireAuth } from '../../middleware/authenticate';
+import { requireExactRole } from '../../middleware/requireRole';
 
 export const paymentsRouter: Router = Router();
 
@@ -40,7 +42,7 @@ const verifyPaymentSchema = z.object({
  * POST /api/payments/create-order
  * Creates an authoritative Razorpay order with server-calculated price verification.
  */
-paymentsRouter.post('/create-order', async (req: Request, res: Response) => {
+paymentsRouter.post('/create-order', requireAuth, requireExactRole('buyer'), async (req: Request, res: Response) => {
   const parseResult = createPaymentOrderSchema.safeParse(req.body);
   if (!parseResult.success) {
     const errorBody: ApiResponse<never> = {
@@ -56,7 +58,7 @@ paymentsRouter.post('/create-order', async (req: Request, res: Response) => {
   }
 
   try {
-    const buyerId = req.user?.id ?? 'guest-buyer';
+    const buyerId = req.user!.id;
     const result = await paymentsService.createPaymentOrder(parseResult.data, buyerId);
 
     const responseBody: ApiResponse<typeof result> = {
@@ -86,7 +88,7 @@ paymentsRouter.post('/create-order', async (req: Request, res: Response) => {
  * POST /api/payments/verify
  * Cryptographically verifies Razorpay payment signature and transitions order status to confirmed.
  */
-paymentsRouter.post('/verify', async (req: Request, res: Response) => {
+paymentsRouter.post('/verify', requireAuth, requireExactRole('buyer'), async (req: Request, res: Response) => {
   const parseResult = verifyPaymentSchema.safeParse(req.body);
   if (!parseResult.success) {
     const errorBody: ApiResponse<never> = {
@@ -102,7 +104,8 @@ paymentsRouter.post('/verify', async (req: Request, res: Response) => {
   }
 
   try {
-    const result = await paymentsService.verifyPayment(parseResult.data);
+    const buyerId = req.user!.id;
+    const result = await paymentsService.verifyPayment(parseResult.data, buyerId);
     const responseBody: ApiResponse<typeof result> = {
       ok: true,
       data: result,

@@ -4,6 +4,7 @@ import { PRODUCTS } from '@/lib/data/catalogue';
 
 describe('useCartStore', () => {
   beforeEach(() => {
+    useCartStore.getState().syncBuyerSession('u-buyer-test', 'buyer');
     useCartStore.getState().clearCart();
   });
 
@@ -67,6 +68,31 @@ describe('useCartStore', () => {
 
     useCartStore.getState().toggleWishlist(productId);
     expect(useCartStore.getState().isWishlisted(productId)).toBe(false);
+  });
+
+  it('blocks addItem for guests, artisans, and admins, and clears cart on session expiry', () => {
+    const product = PRODUCTS[0]!;
+
+    useCartStore.getState().syncBuyerSession(null, null);
+    expect(useCartStore.getState().addItem(product, 1)).toBe(false);
+    expect(useCartStore.getState().items).toHaveLength(0);
+
+    useCartStore.getState().syncBuyerSession('u-artisan-1', 'artisan');
+    expect(useCartStore.getState().addItem(product, 1)).toBe(false);
+    expect(useCartStore.getState().items).toHaveLength(0);
+
+    useCartStore.getState().syncBuyerSession('u-admin-1', 'platform_admin');
+    expect(useCartStore.getState().addItem(product, 1)).toBe(false);
+    expect(useCartStore.getState().items).toHaveLength(0);
+
+    // Verified buyer can add items, and sign-out clears the cart
+    useCartStore.getState().syncBuyerSession('u-buyer-1', 'buyer');
+    expect(useCartStore.getState().addItem(product, 1)).toBe(true);
+    expect(useCartStore.getState().items).toHaveLength(1);
+
+    useCartStore.getState().syncBuyerSession(null, null);
+    expect(useCartStore.getState().items).toHaveLength(0);
+    expect(useCartStore.getState().authorizedBuyerId).toBeNull();
   });
 });
 
