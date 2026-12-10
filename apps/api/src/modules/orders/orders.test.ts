@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../../app';
 import { db } from '../../database';
+import * as supabaseLib from '../../lib/supabase';
 import { paymentsService } from '../payments/payments.service';
 import { ordersMap } from './orders.router';
 
@@ -44,7 +45,10 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
   });
 
   it('rejects order with invalid PIN code or missing fields', async () => {
-    const res = await request(app).post('/api/orders').send({
+    const res = await request(app)
+      .post('/api/orders')
+      .set('Authorization', 'Bearer demo-buyer')
+      .send({
       buyerName: 'A',
       buyerEmail: 'invalid-email',
       shippingAddress: {
@@ -62,7 +66,10 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
   });
 
   it('rejects order with empty items or negative price', async () => {
-    const res = await request(app).post('/api/orders').send({
+    const res = await request(app)
+      .post('/api/orders')
+      .set('Authorization', 'Bearer demo-buyer')
+      .send({
       buyerName: 'Rahul Verma',
       buyerEmail: 'rahul@example.in',
       buyerPhone: '9876543210',
@@ -89,6 +96,7 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
   it('creates an order with integer paise totals and returns 201', async () => {
     const res = await request(app)
       .post('/api/orders')
+      .set('Authorization', 'Bearer demo-buyer')
       .send({
         buyerName: 'Ananya Sharma',
         buyerEmail: 'ananya@example.in',
@@ -158,6 +166,7 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
   it('rejects unknown productId on POST /api/orders with 404', async () => {
     const res = await request(app)
       .post('/api/orders')
+      .set('Authorization', 'Bearer demo-buyer')
       .send({
         buyerName: 'Ananya Sharma',
         buyerEmail: 'ananya@example.in',
@@ -179,6 +188,7 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
     // prod-banarasi-saree-01 has stockCount: 3; two lines of 2 each total 4 > 3
     const res = await request(app)
       .post('/api/orders')
+      .set('Authorization', 'Bearer demo-buyer')
       .send({
         buyerName: 'Ananya Sharma',
         buyerEmail: 'ananya@example.in',
@@ -204,6 +214,7 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
     for (const method of ['upi', 'card'] as const) {
       const res = await request(app)
         .post('/api/orders')
+        .set('Authorization', 'Bearer demo-buyer')
         .send({
           buyerName: 'Ananya Sharma',
           buyerEmail: 'ananya@example.in',
@@ -225,6 +236,26 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
 
   it('returns HTTP 500 when database persistence fails in production rather than faking 201', async () => {
     process.env['NODE_ENV'] = 'production';
+    vi.spyOn(supabaseLib, 'verifySupabaseToken').mockResolvedValueOnce({
+      user: {
+        id: 'supa-buyer-prod',
+        email: 'ananya@example.in',
+        user_metadata: { full_name: 'Ananya Sharma' },
+      } as unknown as NonNullable<Awaited<ReturnType<typeof supabaseLib.verifySupabaseToken>>['user']>,
+      error: null,
+    });
+    vi.spyOn(db, 'select').mockImplementationOnce((() => ({
+      from: vi.fn().mockImplementation(() => ({
+        where: vi.fn().mockResolvedValueOnce([
+          {
+            id: 'supa-buyer-prod',
+            email: 'ananya@example.in',
+            role: 'buyer',
+            displayName: 'Ananya Sharma',
+          },
+        ]),
+      })),
+    })) as unknown as typeof db.select);
     vi.spyOn(paymentsService, 'getAuthoritativeProduct').mockResolvedValueOnce({
       id: 'prod-chikankari-kurta-01',
       title: 'Hand-Embroidered Lucknowi Chikankari Kurta',
@@ -237,6 +268,7 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
 
     const res = await request(app)
       .post('/api/orders')
+      .set('Authorization', 'Bearer real-prod-jwt')
       .send({
         buyerName: 'Ananya Sharma',
         buyerEmail: 'ananya@example.in',
@@ -257,6 +289,7 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
   it('correctly calculates delivery fee for orders below 200,000 paise threshold', async () => {
     const res = await request(app)
       .post('/api/orders')
+      .set('Authorization', 'Bearer demo-buyer')
       .send({
         buyerName: 'Amitabh Kumar',
         buyerEmail: 'amitabh@example.in',
@@ -461,5 +494,33 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
       .set('Authorization', 'Bearer demo-buyer');
     expect(paidCancelRes.status).toBe(400);
     expect(paidCancelRes.body.error.code).toBe('REFUND_REQUIRED');
+  });
+
+  it('rejects unauthenticated and non-buyer POST /api/orders requests with 401 and 403', async () => {
+    const payload = {
+      buyerName: 'Ananya Sharma',
+      buyerEmail: 'ananya@example.in',
+      buyerPhone: '9876543210',
+      shippingAddress: {
+        line1: '14, Civil Lines',
+        city: 'Prayagraj',
+        pincode: '211001',
+      },
+      lineItems: [{ productId: 'prod-chikankari-kurta-01', quantity: 1 }],
+      paymentMethod: 'cod',
+    };
+
+    const guestRes = await request(app).post('/api/orders').send(payload);
+    expect(guestRes.status).toBe(401);
+    expect(guestRes.body.error.code).toBe('UNAUTHORIZED');
+
+    for (const token of ['demo-artisan', 'demo-store-admin', 'demo-platform-admin']) {
+      const roleRes = await request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${token}`)
+        .send(payload);
+      expect(roleRes.status).toBe(403);
+      expect(roleRes.body.error.code).toBe('FORBIDDEN');
+    }
   });
 });

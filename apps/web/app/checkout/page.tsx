@@ -6,6 +6,7 @@ import { ShieldCheck, CheckCircle2, ArrowRight, AlertCircle } from 'lucide-react
 import { Header } from '@/components/layout/Header/Header';
 import { useCartStore } from '@/lib/store/cart';
 import { useAuth } from '@/lib/auth/AuthContext';
+import { BUYER_SIGN_IN_MESSAGE, NON_BUYER_CART_MESSAGE } from '@/lib/auth/useBuyerCartGuard';
 import { formatPaise } from '@/lib/utils/currency';
 import { api } from '@/lib/api/client';
 import styles from './page.module.css';
@@ -39,7 +40,7 @@ function loadRazorpayScript(): Promise<boolean> {
 }
 
 export default function CheckoutPage() {
-  const { token } = useAuth();
+  const { token, isAuthenticated, isLoading, profile } = useAuth();
   const items = useCartStore((state) => state.items);
   const subtotalPaise = useCartStore((state) => state.subtotalPaise());
   const deliveryPaise = useCartStore((state) => state.deliveryPaise());
@@ -86,6 +87,13 @@ export default function CheckoutPage() {
 
     if (items.length === 0) {
       setErrorMessage('Your cart is empty. Please add items before placing an order.');
+      return;
+    }
+
+    if (!isAuthenticated || !token || !profile || profile.role !== 'buyer') {
+      setErrorMessage(
+        !isAuthenticated || !token ? BUYER_SIGN_IN_MESSAGE : NON_BUYER_CART_MESSAGE,
+      );
       return;
     }
 
@@ -284,6 +292,34 @@ export default function CheckoutPage() {
               <Link href="/browse" className={styles.continueBtn}>
                 Explore More Crafts
                 <ArrowRight size={16} aria-hidden="true" />
+              </Link>
+            </div>
+          ) : isLoading ? (
+            <div style={{ textAlign: 'center', padding: '4rem 1rem' }}>
+              <p style={{ color: 'var(--color-text-secondary)' }}>
+                Verifying your buyer session...
+              </p>
+            </div>
+          ) : !isAuthenticated || !profile ? (
+            <div role="alert" style={{ textAlign: 'center', padding: '4rem 1rem' }}>
+              <p style={{ color: 'var(--color-text-secondary)', marginBottom: '1.5rem' }}>
+                {BUYER_SIGN_IN_MESSAGE}
+              </p>
+              <Link
+                href={`/auth/sign-in?returnUrl=%2Fcheckout&message=${encodeURIComponent(BUYER_SIGN_IN_MESSAGE)}`}
+                className={styles.continueBtn}
+              >
+                Sign in as Buyer
+                <ArrowRight size={16} aria-hidden="true" />
+              </Link>
+            </div>
+          ) : profile.role !== 'buyer' ? (
+            <div role="alert" style={{ textAlign: 'center', padding: '4rem 1rem' }}>
+              <p style={{ color: 'var(--color-text-secondary)', marginBottom: '1.5rem' }}>
+                {NON_BUYER_CART_MESSAGE}
+              </p>
+              <Link href="/browse" className={styles.continueBtn}>
+                Browse Catalogue
               </Link>
             </div>
           ) : items.length === 0 ? (

@@ -1,14 +1,24 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, cleanup, act } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import React from 'react';
 import BrowsePage from './page';
 import { api } from '@/lib/api/client';
+import * as AuthContextModule from '@/lib/auth/AuthContext';
+import { useCartStore } from '@/lib/store/cart';
+import { BUYER_SIGN_IN_MESSAGE, NON_BUYER_CART_MESSAGE } from '@/lib/auth/useBuyerCartGuard';
 import type { Product } from '@craftsure/shared-types';
+
+const mockPush = vi.fn();
 
 vi.mock('next/navigation', () => ({
   useSearchParams: () => ({
     get: () => null,
   }),
+  useRouter: () => ({
+    push: mockPush,
+  }),
+  usePathname: () => '/browse',
 }));
 
 vi.mock('@/components/layout/Header/Header', () => ({
@@ -38,7 +48,20 @@ const sampleProduct: Product = {
 describe('BrowsePage Live API Integration (apps/web/app/browse/page)', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    mockPush.mockReset();
+    act(() => {
+      useCartStore.getState().syncBuyerSession(null, null);
+      useCartStore.setState({ items: [] });
+    });
     vi.spyOn(api, 'getDistricts').mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    cleanup();
+    act(() => {
+      useCartStore.getState().syncBuyerSession(null, null);
+      useCartStore.setState({ items: [] });
+    });
   });
 
   it('renders loading state and then live products from API', async () => {
@@ -69,5 +92,109 @@ describe('BrowsePage Live API Integration (apps/web/app/browse/page)', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('API unreachable');
     expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
+  });
+
+  it('adds exactly 1 item once for an authenticated buyer on single click', async () => {
+    vi.spyOn(AuthContextModule, 'useAuth').mockReturnValue({
+      user: null,
+      session: null,
+      profile: {
+        id: 'u-buyer-1',
+        email: 'buyer@craftsure.ai',
+        role: 'buyer',
+        displayName: 'Ananya Sharma',
+      },
+      artisanProfile: null,
+      token: 'jwt-buyer',
+      isLoading: false,
+      profileError: null,
+      isAuthenticated: true,
+      syncSessionProfile: vi.fn(),
+      refreshProfile: vi.fn(),
+      signInWithGoogle: vi.fn(),
+      signOut: vi.fn(),
+    });
+    vi.spyOn(api, 'getProducts').mockResolvedValueOnce([sampleProduct]);
+
+    const user = userEvent.setup();
+    render(<BrowsePage />);
+
+    const addButton = await screen.findByRole('button', {
+      name: `Add ${sampleProduct.title} to cart`,
+    });
+    await user.click(addButton);
+
+    const items = useCartStore.getState().items;
+    expect(items).toHaveLength(1);
+    expect(items[0]?.product.id).toBe(sampleProduct.id);
+    expect(items[0]?.quantity).toBe(1);
+    expect(addButton).toHaveTextContent(/added/i);
+  });
+
+  it('redirects guest users to sign-in and adds nothing on click', async () => {
+    vi.spyOn(AuthContextModule, 'useAuth').mockReturnValue({
+      user: null,
+      session: null,
+      profile: null,
+      artisanProfile: null,
+      token: null,
+      isLoading: false,
+      profileError: null,
+      isAuthenticated: false,
+      syncSessionProfile: vi.fn(),
+      refreshProfile: vi.fn(),
+      signInWithGoogle: vi.fn(),
+      signOut: vi.fn(),
+    });
+    vi.spyOn(api, 'getProducts').mockResolvedValueOnce([sampleProduct]);
+
+    const user = userEvent.setup();
+    render(<BrowsePage />);
+
+    const addButton = await screen.findByRole('button', {
+      name: `Add ${sampleProduct.title} to cart`,
+    });
+    await user.click(addButton);
+
+    expect(useCartStore.getState().items).toHaveLength(0);
+    expect(mockPush).toHaveBeenCalledWith(
+      expect.stringContaining('/auth/sign-in?returnUrl=%2Fbrowse'),
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(BUYER_SIGN_IN_MESSAGE);
+  });
+
+  it('blocks non-buyer roles from adding items to cart', async () => {
+    vi.spyOn(AuthContextModule, 'useAuth').mockReturnValue({
+      user: null,
+      session: null,
+      profile: {
+        id: 'u-artisan-1',
+        email: 'artisan@craftsure.ai',
+        role: 'artisan',
+        displayName: 'Master Weaver',
+      },
+      artisanProfile: null,
+      token: 'jwt-artisan',
+      isLoading: false,
+      profileError: null,
+      isAuthenticated: true,
+      syncSessionProfile: vi.fn(),
+      refreshProfile: vi.fn(),
+      signInWithGoogle: vi.fn(),
+      signOut: vi.fn(),
+    });
+    vi.spyOn(api, 'getProducts').mockResolvedValueOnce([sampleProduct]);
+
+    const user = userEvent.setup();
+    render(<BrowsePage />);
+
+    const addButton = await screen.findByRole('button', {
+      name: `Add ${sampleProduct.title} to cart`,
+    });
+    await user.click(addButton);
+
+    expect(useCartStore.getState().items).toHaveLength(0);
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(await screen.findByRole('alert')).toHaveTextContent(NON_BUYER_CART_MESSAGE);
   });
 });

@@ -8,7 +8,7 @@ import { Header } from '@/components/layout/Header/Header';
 import { Badge } from '@/components/ui/Badge/Badge';
 import { api } from '@/lib/api/client';
 import { formatPaise } from '@/lib/utils/currency';
-import { useCartStore } from '@/lib/store/cart';
+import { useBuyerCartGuard } from '@/lib/auth/useBuyerCartGuard';
 import type { CraftCategory, District, Product } from '@craftsure/shared-types';
 import styles from './page.module.css';
 
@@ -40,7 +40,7 @@ function BrowseContent() {
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const addItemToCart = useCartStore((state) => state.addItem);
+  const { attemptAddToCart, cartNotice } = useBuyerCartGuard();
 
   useEffect(() => {
     let active = true;
@@ -109,7 +109,9 @@ function BrowseContent() {
   }, [selectedDistrict, selectedCategory, initialCraft, searchQuery, giOnly, sortOption]);
 
   const handleAddToCart = (product: Product) => {
-    addItemToCart(product, 1);
+    if (!attemptAddToCart(product, 1)) {
+      return;
+    }
     setAddedId(product.id);
     setTimeout(() => {
       setAddedId(null);
@@ -130,6 +132,23 @@ function BrowseContent() {
         <p className={styles.subtitle}>
           Directly sourced from verified master craftspeople, weaving societies, and artisan guilds.
         </p>
+        {cartNotice && (
+          <p
+            role="alert"
+            style={{
+              marginTop: '0.75rem',
+              padding: '0.65rem 1rem',
+              background: '#fef2f2',
+              border: '1px solid #fecaca',
+              borderRadius: '8px',
+              color: '#991b1b',
+              fontSize: '0.9rem',
+              fontWeight: 500,
+            }}
+          >
+            {cartNotice}
+          </p>
+        )}
       </header>
 
       <div className={styles.layout}>

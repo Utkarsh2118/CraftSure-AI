@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { ShoppingBag, Heart, Check } from 'lucide-react';
 import { useCartStore } from '@/lib/store/cart';
+import { useBuyerCartGuard } from '@/lib/auth/useBuyerCartGuard';
 import type { Product } from '@craftsure/shared-types';
 import styles from './ProductActions.module.css';
 
@@ -14,18 +15,21 @@ export function ProductActions({ product }: ProductActionsProps) {
   const [quantity, setQuantity] = useState(1);
   const [isAdded, setIsAdded] = useState(false);
 
-  const addItem = useCartStore((state) => state.addItem);
   const toggleWishlist = useCartStore((state) => state.toggleWishlist);
   const isWishlisted = useCartStore((state) => state.isWishlisted(product.id));
+  const { attemptAddToCart, cartNotice } = useBuyerCartGuard();
 
   const handleAddToCart = () => {
-    addItem(product, quantity);
+    if (!attemptAddToCart(product, quantity)) {
+      return;
+    }
     setIsAdded(true);
     setTimeout(() => setIsAdded(false), 2000);
   };
 
   return (
-    <div className={styles.actions}>
+    <div>
+      <div className={styles.actions}>
       <div className={styles.quantitySelector} aria-label="Select quantity">
         <button
           type="button"
@@ -76,6 +80,20 @@ export function ProductActions({ product }: ProductActionsProps) {
       >
         <Heart size={20} fill={isWishlisted ? 'currentColor' : 'none'} aria-hidden="true" />
       </button>
+    </div>
+    {cartNotice && (
+      <p
+        role="alert"
+        style={{
+          marginTop: '0.75rem',
+          color: '#991b1b',
+          fontSize: '0.9rem',
+          fontWeight: 500,
+        }}
+      >
+        {cartNotice}
+      </p>
+    )}
     </div>
   );
 }
