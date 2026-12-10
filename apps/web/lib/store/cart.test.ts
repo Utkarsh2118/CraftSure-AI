@@ -4,8 +4,8 @@ import { PRODUCTS } from '@/lib/data/catalogue';
 
 describe('useCartStore', () => {
   beforeEach(() => {
-    useCartStore.getState().syncBuyerSession('u-buyer-test', 'buyer');
     useCartStore.getState().clearCart();
+    useCartStore.getState().syncBuyerSession('u-buyer-test', 'buyer');
   });
 
   it('initializes with empty cart and wishlist', () => {
@@ -85,7 +85,7 @@ describe('useCartStore', () => {
     expect(useCartStore.getState().addItem(product, 1)).toBe(false);
     expect(useCartStore.getState().items).toHaveLength(0);
 
-    // Verified buyer can add items, and sign-out clears the cart
+    // Buyer adds item, then session expires / signs out
     useCartStore.getState().syncBuyerSession('u-buyer-1', 'buyer');
     expect(useCartStore.getState().addItem(product, 1)).toBe(true);
     expect(useCartStore.getState().items).toHaveLength(1);

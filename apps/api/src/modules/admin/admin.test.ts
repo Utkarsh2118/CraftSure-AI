@@ -1041,3 +1041,637 @@ describe('Admin Product Moderation API (B2)', () => {
     expect(recordedNewState).toContain('Missing fabric composition details.');
   });
 });
+
+describe('Phase D1 & D2 Admin Orders and Provenance Certificates API', () => {
+  const app = createApp();
+  const originalNodeEnv = process.env['NODE_ENV'];
+  const productUuid = '70000000-0000-4000-8000-000000000009';
+  const artisanProfileUuid = '71000000-0000-4000-8000-000000000009';
+
+  beforeEach(() => {
+    process.env['NODE_ENV'] = 'test';
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    process.env['NODE_ENV'] = originalNodeEnv;
+    vi.restoreAllMocks();
+  });
+
+  it('denies non-admin access on GET /api/admin/orders and returns summary for store_admin', async () => {
+    const buyerRes = await request(app)
+      .get('/api/admin/orders')
+      .set('Authorization', 'Bearer demo-buyer');
+    expect(buyerRes.status).toBe(403);
+
+    let selectCount = 0;
+    vi.spyOn(db, 'select').mockImplementation((() => ({
+      from: vi.fn().mockImplementation(() => {
+        selectCount += 1;
+        if (selectCount === 1) {
+          return {
+            orderBy: vi.fn().mockResolvedValue([
+              {
+                id: 'CS-UP-2026-100001',
+                buyerId: 'u1',
+                buyerName: 'Ananya',
+                buyerEmail: 'ananya@example.in',
+                buyerPhone: '9876543210',
+                status: 'confirmed',
+                paymentMethod: 'razorpay',
+                paymentStatus: 'paid',
+                razorpayOrderId: 'order_1',
+                razorpayPaymentId: 'pay_1',
+                totalInPaise: 285000,
+                shippingCity: 'Lucknow',
+                shippingState: 'Uttar Pradesh',
+                shippingPincode: '226001',
+                createdAt: new Date(),
+                updatedAt: new Date(),
+              },
+            ]),
+          };
+        }
+        return {
+          where: vi.fn().mockResolvedValue([]),
+        };
+      }),
+    })) as unknown as typeof db.select);
+
+    const adminRes = await request(app)
+      .get('/api/admin/orders')
+      .set('Authorization', 'Bearer demo-store-admin');
+
+    expect(adminRes.status).toBe(200);
+    expect(adminRes.body.data.summary.totalOrders).toBe(1);
+    expect(adminRes.body.data.summary.paidRevenuePaise).toBe(285000);
+    expect(adminRes.body.data.orders[0].id).toBe('CS-UP-2026-100001');
+  });
+
+  it('prevents shipping an unpaid online order (400 PAYMENT_REQUIRED)', async () => {
+    vi.spyOn(db, 'select').mockImplementation((() => ({
+      from: vi.fn().mockReturnValue({
+        where: vi.fn().mockResolvedValue([
+          {
+            id: 'CS-UP-2026-100002',
+            status: 'confirmed',
+            paymentMethod: 'razorpay',
+            paymentStatus: 'pending',
+          },
+        ]),
+      }),
+    })) as unknown as typeof db.select);
+
+    const res = await request(app)
+      .patch('/api/admin/orders/CS-UP-2026-100002/status')
+      .set('Authorization', 'Bearer demo-store-admin')
+      .send({ status: 'shipped' });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('PAYMENT_REQUIRED');
+  });
+
+  it('rejects issuing provenance certificate for unverified reference product (artisanId = null)', async () => {
+    vi.spyOn(db, 'select').mockImplementation((() => ({
+      from: vi.fn().mockReturnValue({
+        leftJoin: vi.fn().mockReturnValue({
+          leftJoin: vi.fn().mockReturnValue({
+            leftJoin: vi.fn().mockReturnValue({
+              where: vi.fn().mockResolvedValue([
+                {
+                  product: {
+                    id: productUuid,
+                    artisanId: null,
+                    status: 'active',
+                    craftType: 'chikankari',
+                  },
+                  artisan: null,
+                  district: null,
+                  craft: null,
+                },
+              ]),
+            }),
+          }),
+        }),
+      }),
+    })) as unknown as typeof db.select);
+
+    const res = await request(app)
+      .post(`/api/admin/products/${productUuid}/certificate`)
+      .set('Authorization', 'Bearer demo-store-admin');
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('INELIGIBLE_FOR_CERTIFICATE');
+  });
+
+  it('issues a SHA-256 provenance certificate for an eligible approved product', async () => {
+    vi.spyOn(db, 'select').mockImplementation((() => ({
+      from: vi.fn().mockReturnValue({
+        leftJoin: vi.fn().mockReturnValue({
+          leftJoin: vi.fn().mockReturnValue({
+            leftJoin: vi.fn().mockReturnValue({
+              where: vi.fn().mockResolvedValue([
+                {
+                  product: {
+                    id: productUuid,
+                    artisanId: artisanProfileUuid,
+                    craftDefinitionId: null,
+                    districtId: null,
+                    status: 'active',
+                    craftType: 'chikankari',
+                    originCluster: 'Old Chowk',
+                    originDistrict: 'Lucknow',
+                  },
+                  artisan: {
+                    id: artisanProfileUuid,
+                    userId: 'other-artisan-user-01',
+                    shopName: 'Awadh Heritage Crafts',
+                    approvalStatus: 'approved',
+                    verificationTier: 'master_craftsperson',
+                    giAuthorizationStatus: 'gi_authorized_user',
+                    giAuthorizedUserNumber: 'GI/AU/100',
+                    clusterOrVillage: 'Old Chowk',
+                    locationCity: 'Lucknow',
+                  },
+                  district: { name: 'Lucknow' },
+                  craft: { name: 'Lucknow Chikankari' },
+                },
+              ]),
+            }),
+          }),
+        }),
+      }),
+    })) as unknown as typeof db.select);
+
+    vi.spyOn(db, 'transaction').mockImplementation(async (callback) => {
+      const mockTx = {
+        select: vi.fn().mockReturnValue({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockResolvedValue([]),
+          }),
+        }),
+        insert: vi.fn().mockImplementation(() => ({
+          values: vi.fn().mockImplementation((vals: Record<string, unknown>) => ({
+            returning: vi.fn().mockResolvedValue([
+              {
+                id: vals['id'],
+                certificateCode: vals['certificateCode'],
+                productId: productUuid,
+                artisanId: artisanProfileUuid,
+                provenanceHash: vals['provenanceHash'],
+                status: 'active',
+                issuedAt: new Date(),
+              },
+            ]),
+          })),
+        })),
+      };
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return await callback(mockTx as any);
+    });
+
+    const res = await request(app)
+      .post(`/api/admin/products/${productUuid}/certificate`)
+      .set('Authorization', 'Bearer demo-store-admin');
+
+    expect(res.status).toBe(201);
+    expect(res.body.ok).toBe(true);
+    expect(res.body.data.certificateCode).toMatch(/^CS-CERT-\d{4}-[A-F0-9]{16}$/);
+    expect(res.body.data.provenanceHash).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it('returns 404 CERTIFICATE_NOT_FOUND for unknown certificate code on /api/provenance/verify/:code', async () => {
+    vi.spyOn(db, 'select').mockImplementation((() => ({
+      from: vi.fn().mockReturnValue({
+        leftJoin: vi.fn().mockReturnValue({
+          leftJoin: vi.fn().mockReturnValue({
+            leftJoin: vi.fn().mockReturnValue({
+              leftJoin: vi.fn().mockReturnValue({
+                where: vi.fn().mockResolvedValue([]),
+              }),
+            }),
+          }),
+        }),
+      }),
+    })) as unknown as typeof db.select);
+
+    const res = await request(app).get('/api/provenance/verify/CS-CERT-UNKNOWN');
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe('CERTIFICATE_NOT_FOUND');
+  });
+
+  it('rejects backward and terminal order transitions (delivered -> cancelled, shipped -> confirmed)', async () => {
+    for (const [currentStatus, nextStatus] of [
+      ['delivered', 'cancelled'],
+      ['shipped', 'confirmed'],
+      ['cancelled', 'confirmed'],
+    ] as const) {
+      vi.spyOn(db, 'select').mockImplementation((() => ({
+        from: vi.fn().mockReturnValue({
+          where: vi.fn().mockResolvedValue([
+            {
+              id: 'CS-UP-2026-100003',
+              status: currentStatus,
+              paymentMethod: 'cod',
+              paymentStatus: 'pending',
+            },
+          ]),
+        }),
+      })) as unknown as typeof db.select);
+
+      const res = await request(app)
+        .patch('/api/admin/orders/CS-UP-2026-100003/status')
+        .set('Authorization', 'Bearer demo-store-admin')
+        .send({ status: nextStatus });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('INVALID_ORDER_STATE');
+    }
+  });
+
+  it('prevents double inventory restoration on concurrent admin cancellation (409 CONFLICT)', async () => {
+    let restoredCalled = false;
+
+    vi.spyOn(db, 'select').mockImplementation((() => ({
+      from: vi.fn().mockReturnValue({
+        where: vi.fn().mockResolvedValue([
+          {
+            id: 'CS-UP-2026-100004',
+            status: 'confirmed',
+            paymentMethod: 'cod',
+            paymentStatus: 'pending',
+          },
+        ]),
+      }),
+    })) as unknown as typeof db.select);
+
+    vi.spyOn(db, 'transaction').mockImplementation(async (callback) => {
+      const mockTx = {
+        update: vi.fn().mockReturnValue({
+          set: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              returning: vi.fn().mockResolvedValue([]),
+            }),
+          }),
+        }),
+        select: vi.fn().mockImplementation(() => {
+          restoredCalled = true;
+          return { from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }) };
+        }),
+      };
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return await callback(mockTx as any);
+    });
+
+    const res = await request(app)
+      .patch('/api/admin/orders/CS-UP-2026-100004/status')
+      .set('Authorization', 'Bearer demo-store-admin')
+      .send({ status: 'cancelled' });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('CONFLICT');
+    expect(restoredCalled).toBe(false);
+  });
+
+  it('detects tampered provenance fields (hashValid=false) and preserves revoked certificate status', async () => {
+    const certCode = 'CS-CERT-2026-0123456789ABCDEF';
+    let callCount = 0;
+
+    vi.spyOn(db, 'select').mockImplementation((() => ({
+      from: vi.fn().mockImplementation(() => {
+        callCount += 1;
+        if (callCount === 1) {
+          return {
+            leftJoin: vi.fn().mockReturnValue({
+              leftJoin: vi.fn().mockReturnValue({
+                leftJoin: vi.fn().mockReturnValue({
+                  leftJoin: vi.fn().mockReturnValue({
+                    where: vi.fn().mockResolvedValue([
+                      {
+                        certificate: {
+                          id: 'cert-uuid-1',
+                          certificateCode: certCode,
+                          productId: productUuid,
+                          artisanId: artisanProfileUuid,
+                          craftDefinitionId: null,
+                          districtId: null,
+                          verificationTier: 'master_craftsperson',
+                          giAuthorizationStatus: 'gi_authorized_user',
+                          giAuthorizedUserNumber: 'GI/AU/TAMPERED',
+                          craftOriginSummary: 'Tampered Origin Summary',
+                          provenanceHash: '0'.repeat(64),
+                          status: 'revoked',
+                          revocationReason: 'Artisan GI authorization revoked',
+                          issuedAt: new Date(),
+                          revokedAt: new Date(),
+                        },
+                        product: {
+                          id: productUuid,
+                          title: 'Chikankari Kurta',
+                          category: 'textiles_handloom',
+                          craftType: 'chikankari',
+                          originDistrict: 'Lucknow',
+                          originCluster: 'Old Chowk',
+                          status: 'active',
+                        },
+                        artisan: {
+                          id: artisanProfileUuid,
+                          shopName: 'Awadh Heritage Crafts',
+                          locationCity: 'Lucknow',
+                          locationState: 'Uttar Pradesh',
+                          approvalStatus: 'approved',
+                        },
+                        craft: null,
+                        district: null,
+                      },
+                    ]),
+                  }),
+                }),
+              }),
+            }),
+          };
+        }
+        return {
+          where: vi.fn().mockReturnValue({
+            orderBy: vi.fn().mockResolvedValue([]),
+          }),
+        };
+      }),
+    })) as unknown as typeof db.select);
+
+    const res = await request(app).get(`/api/provenance/verify/${certCode}`);
+    expect(res.status).toBe(200);
+    expect(res.body.data.certificate.hashValid).toBe(false);
+    expect(res.body.data.certificate.status).toBe('revoked');
+    expect(res.body.data.certificate.revocationReason).toBe('Artisan GI authorization revoked');
+  });
+
+  it('rejects certificate self-issuance when admin owns the product artisan profile (403 FORBIDDEN)', async () => {
+    vi.spyOn(db, 'select').mockImplementation((() => ({
+      from: vi.fn().mockReturnValue({
+        leftJoin: vi.fn().mockReturnValue({
+          leftJoin: vi.fn().mockReturnValue({
+            leftJoin: vi.fn().mockReturnValue({
+              where: vi.fn().mockResolvedValue([
+                {
+                  product: {
+                    id: productUuid,
+                    artisanId: artisanProfileUuid,
+                    status: 'active',
+                    craftType: 'chikankari',
+                  },
+                  artisan: {
+                    id: artisanProfileUuid,
+                    userId: 'user-store-admin-01',
+                    shopName: 'Admin Self Workshop',
+                    approvalStatus: 'approved',
+                  },
+                  district: null,
+                  craft: null,
+                },
+              ]),
+            }),
+          }),
+        }),
+      }),
+    })) as unknown as typeof db.select);
+
+    const txSpy = vi.spyOn(db, 'transaction');
+
+    const res = await request(app)
+      .post(`/api/admin/products/${productUuid}/certificate`)
+      .set('Authorization', 'Bearer demo-store-admin');
+
+    expect(res.status).toBe(403);
+    expect(res.body.ok).toBe(false);
+    expect(res.body.error.code).toBe('FORBIDDEN');
+    expect(txSpy).not.toHaveBeenCalled();
+  });
+
+  it('rejects duplicate active certificate inside transaction with 409 CERTIFICATE_EXISTS', async () => {
+    vi.spyOn(db, 'select').mockImplementation((() => ({
+      from: vi.fn().mockReturnValue({
+        leftJoin: vi.fn().mockReturnValue({
+          leftJoin: vi.fn().mockReturnValue({
+            leftJoin: vi.fn().mockReturnValue({
+              where: vi.fn().mockResolvedValue([
+                {
+                  product: {
+                    id: productUuid,
+                    artisanId: artisanProfileUuid,
+                    status: 'active',
+                    craftType: 'chikankari',
+                  },
+                  artisan: {
+                    id: artisanProfileUuid,
+                    userId: 'other-artisan-user-01',
+                    shopName: 'Awadh Heritage Crafts',
+                    approvalStatus: 'approved',
+                    verificationTier: 'master_craftsperson',
+                    giAuthorizationStatus: 'gi_authorized_user',
+                    giAuthorizedUserNumber: 'GI/AU/100',
+                  },
+                  district: { name: 'Lucknow' },
+                  craft: { name: 'Lucknow Chikankari' },
+                },
+              ]),
+            }),
+          }),
+        }),
+      }),
+    })) as unknown as typeof db.select);
+
+    const insertSpy = vi.fn();
+    vi.spyOn(db, 'transaction').mockImplementation(async (callback) => {
+      const mockTx = {
+        select: vi.fn().mockReturnValue({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockResolvedValue([{ certificateCode: 'CS-CERT-2026-EXISTING000001' }]),
+          }),
+        }),
+        insert: insertSpy,
+      };
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return await callback(mockTx as any);
+    });
+
+    const res = await request(app)
+      .post(`/api/admin/products/${productUuid}/certificate`)
+      .set('Authorization', 'Bearer demo-store-admin');
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('CERTIFICATE_EXISTS');
+    expect(insertSpy).not.toHaveBeenCalled();
+  });
+
+  it('maps PostgreSQL 23505 unique constraint violation on certificate insert to 409 CERTIFICATE_EXISTS', async () => {
+    vi.spyOn(db, 'select').mockImplementation((() => ({
+      from: vi.fn().mockReturnValue({
+        leftJoin: vi.fn().mockReturnValue({
+          leftJoin: vi.fn().mockReturnValue({
+            leftJoin: vi.fn().mockReturnValue({
+              where: vi.fn().mockResolvedValue([
+                {
+                  product: {
+                    id: productUuid,
+                    artisanId: artisanProfileUuid,
+                    status: 'active',
+                    craftType: 'chikankari',
+                  },
+                  artisan: {
+                    id: artisanProfileUuid,
+                    userId: 'other-artisan-user-01',
+                    shopName: 'Awadh Heritage Crafts',
+                    approvalStatus: 'approved',
+                    verificationTier: 'master_craftsperson',
+                    giAuthorizationStatus: 'gi_authorized_user',
+                    giAuthorizedUserNumber: 'GI/AU/100',
+                  },
+                  district: { name: 'Lucknow' },
+                  craft: { name: 'Lucknow Chikankari' },
+                },
+              ]),
+            }),
+          }),
+        }),
+      }),
+    })) as unknown as typeof db.select);
+
+    vi.spyOn(db, 'transaction').mockImplementation(async (callback) => {
+      const mockTx = {
+        select: vi.fn().mockReturnValue({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockResolvedValue([]),
+          }),
+        }),
+        insert: vi.fn().mockReturnValue({
+          values: vi.fn().mockReturnValue({
+            returning: vi.fn().mockRejectedValue(Object.assign(new Error('duplicate key'), { code: '23505' })),
+          }),
+        }),
+      };
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return await callback(mockTx as any);
+    });
+
+    const res = await request(app)
+      .post(`/api/admin/products/${productUuid}/certificate`)
+      .set('Authorization', 'Bearer demo-store-admin');
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('CERTIFICATE_EXISTS');
+  });
+
+  it('uses deterministic targetId and preserves actual text orderId in audit metadata on order status update', async () => {
+    const capturedAuditRows: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(db, 'select').mockImplementation((() => ({
+      from: vi.fn().mockReturnValue({
+        where: vi.fn().mockResolvedValue([
+          {
+            id: 'CS-UP-2026-100005',
+            status: 'pending',
+            paymentMethod: 'cod',
+            paymentStatus: 'pending',
+          },
+        ]),
+      }),
+    })) as unknown as typeof db.select);
+
+    vi.spyOn(db, 'transaction').mockImplementation(async (callback) => {
+      const mockTx = {
+        update: vi.fn().mockReturnValue({
+          set: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              returning: vi.fn().mockResolvedValue([
+                {
+                  id: 'CS-UP-2026-100005',
+                  status: 'confirmed',
+                  paymentStatus: 'pending',
+                },
+              ]),
+            }),
+          }),
+        }),
+        insert: vi.fn().mockReturnValue({
+          values: vi.fn().mockImplementation((vals: Record<string, unknown>) => {
+            capturedAuditRows.push(vals);
+            return Promise.resolve();
+          }),
+        }),
+      };
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return await callback(mockTx as any);
+    });
+
+    const res1 = await request(app)
+      .patch('/api/admin/orders/CS-UP-2026-100005/status')
+      .set('Authorization', 'Bearer demo-store-admin')
+      .send({ status: 'confirmed' });
+    const res2 = await request(app)
+      .patch('/api/admin/orders/CS-UP-2026-100005/status')
+      .set('Authorization', 'Bearer demo-store-admin')
+      .send({ status: 'confirmed' });
+
+    expect(res1.status).toBe(200);
+    expect(res2.status).toBe(200);
+    expect(capturedAuditRows).toHaveLength(2);
+    expect(capturedAuditRows[0]!['targetId']).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    );
+    expect(capturedAuditRows[0]!['targetId']).toBe(capturedAuditRows[1]!['targetId']);
+    expect(JSON.parse(String(capturedAuditRows[0]!['previousState']))).toMatchObject({
+      orderId: 'CS-UP-2026-100005',
+    });
+    expect(JSON.parse(String(capturedAuditRows[0]!['newState']))).toMatchObject({
+      orderId: 'CS-UP-2026-100005',
+      status: 'confirmed',
+    });
+  });
+
+  it('rejects cancellation with 409 CONFLICT on stale paymentStatus without restoring inventory or logging audit', async () => {
+    const whereSpy = vi.fn().mockReturnValue({
+      returning: vi.fn().mockResolvedValue([]),
+    });
+    const txSelectSpy = vi.fn();
+    const txInsertSpy = vi.fn();
+
+    vi.spyOn(db, 'select').mockImplementation((() => ({
+      from: vi.fn().mockReturnValue({
+        where: vi.fn().mockResolvedValue([
+          {
+            id: 'CS-UP-2026-100006',
+            status: 'confirmed',
+            paymentMethod: 'razorpay',
+            paymentStatus: 'pending',
+          },
+        ]),
+      }),
+    })) as unknown as typeof db.select);
+
+    vi.spyOn(db, 'transaction').mockImplementation(async (callback) => {
+      const mockTx = {
+        update: vi.fn().mockReturnValue({
+          set: vi.fn().mockReturnValue({
+            where: whereSpy,
+          }),
+        }),
+        select: txSelectSpy,
+        insert: txInsertSpy,
+      };
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return await callback(mockTx as any);
+    });
+
+    const res = await request(app)
+      .patch('/api/admin/orders/CS-UP-2026-100006/status')
+      .set('Authorization', 'Bearer demo-store-admin')
+      .send({ status: 'cancelled' });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('CONFLICT');
+    expect(whereSpy).toHaveBeenCalledTimes(1);
+    expect(txSelectSpy).not.toHaveBeenCalled();
+    expect(txInsertSpy).not.toHaveBeenCalled();
+  });
+});

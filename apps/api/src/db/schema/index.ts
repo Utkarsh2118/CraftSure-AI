@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   pgTable,
   uuid,
@@ -426,6 +427,48 @@ export const orderItems = pgTable(
   },
   (table) => ({
     orderIdx: index('order_items_order_idx').on(table.orderId),
+  }),
+);
+
+// ── Provenance & Authenticity Certificates (Phase D2) ─────────────────────────
+
+export const provenanceCertificates = pgTable(
+  'provenance_certificates',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    certificateCode: text('certificate_code').notNull().unique(),
+    productId: uuid('product_id')
+      .notNull()
+      .references(() => products.id, { onDelete: 'cascade' }),
+    artisanId: uuid('artisan_id')
+      .notNull()
+      .references(() => artisanProfiles.id, { onDelete: 'restrict' }),
+    craftDefinitionId: uuid('craft_definition_id').references(() => craftDefinitions.id, {
+      onDelete: 'set null',
+    }),
+    districtId: uuid('district_id').references(() => districts.id, {
+      onDelete: 'set null',
+    }),
+    issuedByAdminId: uuid('issued_by_admin_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    verificationTier: verificationTierEnum('verification_tier').notNull(),
+    giAuthorizationStatus: giAuthorizationStatusEnum('gi_authorization_status').notNull(),
+    giAuthorizedUserNumber: text('gi_authorized_user_number'),
+    craftOriginSummary: text('craft_origin_summary').notNull(),
+    provenanceHash: text('provenance_hash').notNull(),
+    status: text('status').notNull().default('active'),
+    revocationReason: text('revocation_reason'),
+    issuedAt: timestamp('issued_at', { withTimezone: true }).notNull().defaultNow(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  },
+  (table) => ({
+    codeIdx: uniqueIndex('provenance_certificates_code_idx').on(table.certificateCode),
+    productIdx: index('provenance_certificates_product_idx').on(table.productId),
+    activeProductUniqueIdx: uniqueIndex('provenance_certificates_active_product_uidx')
+      .on(table.productId)
+      .where(sql`${table.status} = 'active'`),
+    artisanIdx: index('provenance_certificates_artisan_idx').on(table.artisanId),
   }),
 );
 

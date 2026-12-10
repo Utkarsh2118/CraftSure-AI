@@ -22,4 +22,5 @@ export {
   aiInferenceLogs as aiInferenceLogsTable,
   orders as ordersTable,
   orderItems as orderItemsTable,
+  provenanceCertificates as provenanceCertificatesTable,
 } from '../db/schema';

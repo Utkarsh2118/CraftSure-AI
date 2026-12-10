@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { api, ApiClientError } from './client';
+import {
+  api,
+  ApiClientError,
+  PUBLIC_CATALOGUE_TIMEOUT_MS,
+  PUBLIC_CATALOGUE_TIMEOUT_MESSAGE,
+} from './client';
 
 describe('Web API Client (apps/web/lib/api/client)', () => {
   beforeEach(() => {
@@ -615,6 +620,30 @@ describe('Web API Client (apps/web/lib/api/client)', () => {
         status: 504,
         code: 'TIMEOUT_ERROR',
         message: 'Visual craft analysis timed out. Please try again.',
+      });
+    });
+
+    it('configures a cold-start resilient timeout and catalogue timeout message for public getProducts', async () => {
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          data: { items: [], total: 0, page: 1, pageSize: 50, hasNextPage: false },
+        }),
+      } as Response);
+
+      await api.getProducts();
+      expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), PUBLIC_CATALOGUE_TIMEOUT_MS);
+
+      const abortErr = new Error('Aborted');
+      abortErr.name = 'AbortError';
+      vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(abortErr);
+
+      await expect(api.getProducts()).rejects.toMatchObject({
+        status: 504,
+        code: 'TIMEOUT_ERROR',
+        message: PUBLIC_CATALOGUE_TIMEOUT_MESSAGE,
       });
     });
   });

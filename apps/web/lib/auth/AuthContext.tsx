@@ -41,6 +41,39 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+async function fallbackSyncSessionProfile(jwt: string): Promise<SyncedAuthState | null> {
+  const trimmedJwt = typeof jwt === 'string' ? jwt.trim() : '';
+  if (!trimmedJwt) {
+    return null;
+  }
+  try {
+    const dbUser = await api.getCurrentUser(trimmedJwt);
+    let artisan: ArtisanProfile | null = null;
+    if (dbUser.role === 'buyer' || dbUser.role === 'artisan') {
+      try {
+        artisan = await api.getMyArtisanProfile(trimmedJwt);
+      } catch (artisanErr) {
+        if (artisanErr instanceof ApiClientError && artisanErr.status === 401) {
+          return null;
+        }
+        artisan = null;
+      }
+    }
+    return {
+      profile: {
+        id: dbUser.id,
+        email: dbUser.email,
+        role: dbUser.role,
+        displayName: dbUser.displayName,
+        avatarUrl: dbUser.avatarUrl,
+      },
+      artisanProfile: artisan,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<SupabaseUser | null>(null);
   const [session, setSession] = useState<Session | null>(null);
@@ -54,67 +87,102 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   });
 
   const latestSyncIdRef = useRef(0);
+  const inFlightSyncRef = useRef<{
+    jwt: string;
+    syncId: number;
+    promise: Promise<SyncedAuthState | null>;
+  } | null>(null);
 
   /**
    * Synchronizes the authoritative user profile (and artisan application status if applicable)
-   * from the backend database. NEVER falls back to client-writable auth metadata or a fake 'buyer' role.
+   * from the backend database. Deduplicates concurrent calls for the same JWT while preserving
+   * monotonic `latestSyncIdRef` protection so older sessions cannot overwrite newer ones.
    */
-  const syncSessionProfile = useCallback(async (jwt: string): Promise<SyncedAuthState | null> => {
-    const syncId = ++latestSyncIdRef.current;
-
-    try {
-      const dbUser = await api.getCurrentUser(jwt);
-      if (syncId !== latestSyncIdRef.current) {
-        return null;
-      }
-
-      const syncedProfile: AuthProfile = {
-        id: dbUser.id,
-        email: dbUser.email,
-        role: dbUser.role,
-        displayName: dbUser.displayName,
-        avatarUrl: dbUser.avatarUrl,
-      };
-
-      let syncedArtisan: ArtisanProfile | null = null;
-      if (dbUser.role === 'buyer' || dbUser.role === 'artisan') {
-        try {
-          syncedArtisan = await api.getMyArtisanProfile(jwt);
-        } catch (artisanErr) {
-          if (artisanErr instanceof ApiClientError && artisanErr.status === 401) {
-            throw artisanErr;
-          }
-          // Fail closed for artisan privileges: leave artisanProfile null on status lookup error
-          syncedArtisan = null;
-        }
-      }
-
-      if (syncId !== latestSyncIdRef.current) {
-        return null;
-      }
-
-      setProfile(syncedProfile);
-      setArtisanProfile(syncedArtisan);
-      setProfileError(null);
-      useCartStore.getState().syncBuyerSession(syncedProfile.id, syncedProfile.role);
-      return { profile: syncedProfile, artisanProfile: syncedArtisan };
-    } catch (err) {
-      if (syncId !== latestSyncIdRef.current) {
-        return null;
-      }
-
-      // Security hardening: NEVER trust client-writable authUser.user_metadata
-      // and NEVER silently downgrade an admin/artisan to 'buyer' when /api/auth/me fails.
+  const syncSessionProfile = useCallback((jwt: string): Promise<SyncedAuthState | null> => {
+    const trimmedJwt = typeof jwt === 'string' ? jwt.trim() : '';
+    if (!trimmedJwt) {
+      latestSyncIdRef.current++;
+      inFlightSyncRef.current = null;
       setProfile(null);
       setArtisanProfile(null);
+      setProfileError('Unable to verify your account role with the server.');
       useCartStore.getState().syncBuyerSession(null, null);
-      setProfileError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to verify your account role with the server.',
-      );
-      return null;
+      return Promise.resolve(null);
     }
+
+    const existing = inFlightSyncRef.current;
+    if (
+      existing &&
+      existing.jwt === trimmedJwt &&
+      existing.syncId === latestSyncIdRef.current
+    ) {
+      return existing.promise;
+    }
+
+    const syncId = ++latestSyncIdRef.current;
+
+    const syncPromise = (async (): Promise<SyncedAuthState | null> => {
+      try {
+        const dbUser = await api.getCurrentUser(trimmedJwt);
+        if (syncId !== latestSyncIdRef.current) {
+          return null;
+        }
+
+        const syncedProfile: AuthProfile = {
+          id: dbUser.id,
+          email: dbUser.email,
+          role: dbUser.role,
+          displayName: dbUser.displayName,
+          avatarUrl: dbUser.avatarUrl,
+        };
+
+        let syncedArtisan: ArtisanProfile | null = null;
+        if (dbUser.role === 'buyer' || dbUser.role === 'artisan') {
+          try {
+            syncedArtisan = await api.getMyArtisanProfile(trimmedJwt);
+          } catch (artisanErr) {
+            if (artisanErr instanceof ApiClientError && artisanErr.status === 401) {
+              throw artisanErr;
+            }
+            // Fail closed for artisan privileges: leave artisanProfile null on status lookup error
+            syncedArtisan = null;
+          }
+        }
+
+        if (syncId !== latestSyncIdRef.current) {
+          return null;
+        }
+
+        setProfile(syncedProfile);
+        setArtisanProfile(syncedArtisan);
+        setProfileError(null);
+        useCartStore.getState().syncBuyerSession(syncedProfile.id, syncedProfile.role);
+        return { profile: syncedProfile, artisanProfile: syncedArtisan };
+      } catch (err) {
+        if (syncId !== latestSyncIdRef.current) {
+          return null;
+        }
+
+        // Security hardening: NEVER trust client-writable authUser.user_metadata
+        // and NEVER silently downgrade an admin/artisan to 'buyer' when /api/auth/me fails.
+        setProfile(null);
+        setArtisanProfile(null);
+        useCartStore.getState().syncBuyerSession(null, null);
+        setProfileError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to verify your account role with the server.',
+        );
+        return null;
+      } finally {
+        if (inFlightSyncRef.current?.syncId === syncId) {
+          inFlightSyncRef.current = null;
+        }
+      }
+    })();
+
+    inFlightSyncRef.current = { jwt: trimmedJwt, syncId, promise: syncPromise };
+    return syncPromise;
   }, []);
 
   const refreshProfile = useCallback(async (): Promise<SyncedAuthState | null> => {
@@ -146,10 +214,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (mounted) setIsLoading(false);
         });
       } else {
+        latestSyncIdRef.current++;
+        inFlightSyncRef.current = null;
         setProfile(null);
         setArtisanProfile(null);
-        setProfileError(null);
         useCartStore.getState().syncBuyerSession(null, null);
+        setProfileError(null);
         setIsLoading(false);
       }
     });
@@ -168,10 +238,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         await syncSessionProfile(newSession.access_token);
       } else {
         latestSyncIdRef.current++;
+        inFlightSyncRef.current = null;
         setProfile(null);
         setArtisanProfile(null);
-        setProfileError(null);
         useCartStore.getState().syncBuyerSession(null, null);
+        setProfileError(null);
       }
       if (mounted) {
         setIsLoading(false);
@@ -190,6 +261,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signOut = async () => {
     latestSyncIdRef.current++;
+    inFlightSyncRef.current = null;
     await terminateSession();
     setUser(null);
     setSession(null);
@@ -197,7 +269,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setArtisanProfile(null);
     setToken(null);
     setProfileError(null);
-    useCartStore.getState().syncBuyerSession(null, null);
   };
 
   return (
@@ -235,34 +306,7 @@ export function useAuth(): AuthContextType {
       isLoading: false,
       profileError: null,
       isAuthenticated: false,
-      syncSessionProfile: async (jwt: string) => {
-        try {
-          const dbUser = await api.getCurrentUser(jwt);
-          let artisan: ArtisanProfile | null = null;
-          if (dbUser.role === 'buyer' || dbUser.role === 'artisan') {
-            try {
-              artisan = await api.getMyArtisanProfile(jwt);
-            } catch (artisanErr) {
-              if (artisanErr instanceof ApiClientError && artisanErr.status === 401) {
-                return null;
-              }
-              artisan = null;
-            }
-          }
-          return {
-            profile: {
-              id: dbUser.id,
-              email: dbUser.email,
-              role: dbUser.role,
-              displayName: dbUser.displayName,
-              avatarUrl: dbUser.avatarUrl,
-            },
-            artisanProfile: artisan,
-          };
-        } catch {
-          return null;
-        }
-      },
+      syncSessionProfile: fallbackSyncSessionProfile,
       refreshProfile: async () => null,
       signInWithGoogle: async () => ({
         error: new Error('Auth provider is not initialized.'),

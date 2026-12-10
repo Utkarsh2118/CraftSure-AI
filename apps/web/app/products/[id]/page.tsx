@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { ShieldCheck, MapPin, Award } from 'lucide-react';
 import { Header } from '@/components/layout/Header/Header';
 import { Badge } from '@/components/ui/Badge/Badge';
-import { api } from '@/lib/api/client';
+import { api, type ProductProvenanceData } from '@/lib/api/client';
 import { formatPaise } from '@/lib/utils/currency';
 import type { Product } from '@craftsure/shared-types';
 import { ProductActions } from './ProductActions';
@@ -17,6 +17,7 @@ export default function ProductDetailPage() {
   const productId = typeof params?.id === 'string' ? params.id : '';
 
   const [product, setProduct] = useState<Product | null>(null);
+  const [provenance, setProvenance] = useState<ProductProvenanceData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -28,8 +29,12 @@ export default function ProductDetailPage() {
     setIsLoading(true);
     setErrorMessage(null);
     try {
-      const fetched = await api.getProduct(productId);
+      const [fetched, provData] = await Promise.all([
+        api.getProduct(productId),
+        api.getProductProvenance(productId).catch(() => null),
+      ]);
       setProduct(fetched);
+      setProvenance(provData);
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : 'Failed to load product details from the server.',
@@ -47,9 +52,13 @@ export default function ProductDetailPage() {
         return;
       }
       try {
-        const fetched = await api.getProduct(productId);
+        const [fetched, provData] = await Promise.all([
+          api.getProduct(productId),
+          api.getProductProvenance(productId).catch(() => null),
+        ]);
         if (!active) return;
         setProduct(fetched);
+        setProvenance(provData);
         setErrorMessage(null);
       } catch (err) {
         if (!active) return;
@@ -218,6 +227,42 @@ export default function ProductDetailPage() {
                     <span className={styles.provenanceKey}>Artisan Attribution:</span>
                     <span className={styles.provenanceVal}>{product.attributionText}</span>
                   </div>
+
+                  {provenance && (
+                    <>
+                      <div className={styles.provenanceItem}>
+                        <span className={styles.provenanceKey}>Workshop Verification:</span>
+                        <span className={styles.provenanceVal}>
+                          {provenance.isVerifiedArtisan
+                            ? `Verified Artisan (${provenance.artisan?.verificationTier.replace(/_/g, ' ')})`
+                            : 'Unverified Reference Catalogue Entry'}
+                        </span>
+                      </div>
+
+                      {provenance.officialCitation && (
+                        <div className={styles.provenanceItem}>
+                          <span className={styles.provenanceKey}>Official Gazette:</span>
+                          <span className={styles.provenanceVal}>
+                            {provenance.officialCitation.sourceCitation}
+                          </span>
+                        </div>
+                      )}
+
+                      {provenance.certificate && provenance.certificate.status === 'active' && (
+                        <div className={styles.provenanceItem}>
+                          <span className={styles.provenanceKey}>Certificate:</span>
+                          <span className={styles.provenanceVal}>
+                            <Link
+                              href={`/provenance/${encodeURIComponent(provenance.certificate.certificateCode)}`}
+                              style={{ color: 'var(--color-primary)', fontWeight: 600 }}
+                            >
+                              Verify {provenance.certificate.certificateCode} &rarr;
+                            </Link>
+                          </span>
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
               </div>
             </div>

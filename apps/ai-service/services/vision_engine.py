@@ -9,11 +9,15 @@ from __future__ import annotations
 
 import base64
 import io
+import ipaddress
 import os
+import socket
 import threading
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import urljoin, urlparse
 
 import faiss
+import httpcore
 import httpx
 import numpy as np
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -435,24 +439,233 @@ class ClipFaissEngine:
         }
 
 
+_BLOCKED_HOSTNAMES = {
+    "localhost",
+    "localhost.localdomain",
+    "metadata.google.internal",
+    "metadata",
+}
+_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+_MAX_INDEX_REDIRECTS = 5
+_INDEX_HTTP_TIMEOUT = httpx.Timeout(connect=3.0, read=5.0, write=5.0, pool=5.0)
+_REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
+
+
+def _is_public_ip(ip_str: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_str.split("%", 1)[0])
+    except ValueError:
+        return False
+
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        return _is_public_ip(str(ip.ipv4_mapped))
+
+    if (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+        or not ip.is_global
+    ):
+        return False
+
+    if ip.version == 4 and ip in _CGNAT_NETWORK:
+        return False
+
+    return True
+
+
+def _resolve_and_validate_public_ip(hostname: str, port: int) -> str:
+    """Resolve hostname once and return a validated public IP literal, or raise ConnectError."""
+    normalized = hostname.strip().lower().rstrip(".")
+    if (
+        not normalized
+        or normalized in _BLOCKED_HOSTNAMES
+        or normalized.endswith(".localhost")
+        or normalized.endswith(".local")
+        or normalized.endswith(".internal")
+    ):
+        raise httpcore.ConnectError(f"Blocked internal hostname: {hostname!r}")
+
+    try:
+        ipaddress.ip_address(normalized.split("%", 1)[0])
+        is_ip_literal = True
+    except ValueError:
+        is_ip_literal = False
+
+    if is_ip_literal:
+        if not _is_public_ip(normalized):
+            raise httpcore.ConnectError(f"Blocked non-public IP destination: {hostname!r}")
+        return normalized.split("%", 1)[0]
+
+    try:
+        addr_infos = socket.getaddrinfo(normalized, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise httpcore.ConnectError(f"DNS resolution failed for {hostname!r}: {exc}") from exc
+
+    if not addr_infos:
+        raise httpcore.ConnectError(f"DNS resolution returned no addresses for {hostname!r}")
+
+    validated_ips: List[str] = []
+    for info in addr_infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            raise httpcore.ConnectError(f"Invalid socket address for {hostname!r}")
+        ip_str = str(sockaddr[0]).split("%", 1)[0]
+        if not _is_public_ip(ip_str):
+            raise httpcore.ConnectError(
+                f"Blocked non-public resolved IP {ip_str!r} for {hostname!r}"
+            )
+        validated_ips.append(ip_str)
+
+    return validated_ips[0]
+
+
+class _PinnedIpSyncBackend(httpcore.SyncBackend):
+    """HTTPCore network backend that resolves, validates, and pins the destination IP.
+
+    Prevents DNS TOCTOU rebinding by passing only the validated IP literal to
+    super().connect_tcp(), while HTTP/1.1 Host headers and TLS SNI/certificate
+    verification continue to use the original request hostname.
+    """
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: Optional[float] = None,
+        local_address: Optional[str] = None,
+        socket_options: Optional[object] = None,
+    ) -> httpcore.NetworkStream:
+        pinned_ip = _resolve_and_validate_public_ip(host, port)
+        return super().connect_tcp(
+            pinned_ip,
+            port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,  # type: ignore[arg-type]
+        )
+
+
+class _SsrfSafeTransport(httpx.HTTPTransport):
+    """HTTPX transport enforcing TLS verification, no proxy env, and IP-pinned sockets."""
+
+    def __init__(self) -> None:
+        super().__init__(verify=True, trust_env=False)
+        ssl_context = httpx.create_ssl_context(verify=True, trust_env=False)
+        self._pool = httpcore.ConnectionPool(
+            ssl_context=ssl_context,
+            network_backend=_PinnedIpSyncBackend(),
+        )
+
+
+def _validate_public_image_url(url: str) -> Optional[str]:
+    try:
+        parsed = urlparse(url.strip())
+    except ValueError:
+        return None
+
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"}:
+        return None
+    if parsed.username or parsed.password:
+        return None
+
+    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not hostname:
+        return None
+    if (
+        hostname in _BLOCKED_HOSTNAMES
+        or hostname.endswith(".localhost")
+        or hostname.endswith(".local")
+        or hostname.endswith(".internal")
+    ):
+        return None
+
+    try:
+        ipaddress.ip_address(hostname.split("%", 1)[0])
+        is_ip_literal = True
+    except ValueError:
+        is_ip_literal = False
+
+    if is_ip_literal:
+        return url if _is_public_ip(hostname) else None
+
+    port = parsed.port or (443 if scheme == "https" else 80)
+    try:
+        _resolve_and_validate_public_ip(hostname, port)
+    except httpcore.ConnectError:
+        return None
+
+    return url
+
+
 def fetch_image_bytes_for_indexing(
     image_url: Optional[str],
     image_base64: Optional[str],
 ) -> Optional[bytes]:
     if image_base64:
-        raw = image_base64.split(",", 1)[-1]
+        raw = image_base64.split(",", 1)[-1].strip()
         try:
-            return base64.b64decode(raw, validate=True)
+            decoded = base64.b64decode(raw, validate=True)
+            return decoded if len(decoded) <= MAX_IMAGE_BYTES else None
         except Exception:
             return None
-    if image_url and (image_url.startswith("https://") or image_url.startswith("http://")):
-        try:
-            with httpx.Client(timeout=8.0, follow_redirects=True) as client:
-                resp = client.get(image_url)
-                if resp.status_code == 200 and len(resp.content) <= MAX_IMAGE_BYTES:
-                    return resp.content
-        except Exception:
-            return None
+
+    if not image_url:
+        return None
+
+    current_url: Optional[str] = image_url.strip()
+    try:
+        with httpx.Client(
+            timeout=_INDEX_HTTP_TIMEOUT,
+            follow_redirects=False,
+            transport=_SsrfSafeTransport(),
+            trust_env=False,
+        ) as client:
+            for _ in range(_MAX_INDEX_REDIRECTS + 1):
+                if not current_url:
+                    return None
+                validated_url = _validate_public_image_url(current_url)
+                if validated_url is None:
+                    return None
+
+                with client.stream("GET", validated_url) as resp:
+                    if resp.status_code in _REDIRECT_STATUS_CODES:
+                        location = resp.headers.get("location")
+                        if not location:
+                            return None
+                        next_url = urljoin(validated_url, location)
+                        if (
+                            urlparse(validated_url).scheme.lower() == "https"
+                            and urlparse(next_url).scheme.lower() != "https"
+                        ):
+                            return None
+                        current_url = next_url
+                        continue
+
+                    if resp.status_code != 200:
+                        return None
+
+                    content_length = resp.headers.get("content-length")
+                    if content_length is not None:
+                        try:
+                            if int(content_length) > MAX_IMAGE_BYTES:
+                                return None
+                        except ValueError:
+                            return None
+
+                    buffer = bytearray()
+                    for chunk in resp.iter_bytes(chunk_size=65536):
+                        buffer.extend(chunk)
+                        if len(buffer) > MAX_IMAGE_BYTES:
+                            return None
+                    return bytes(buffer)
+    except Exception:
+        return None
+
     return None
 
 

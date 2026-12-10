@@ -681,4 +681,54 @@ describe('Secure Product Image Uploads (B3)', () => {
     expect(res.body.data.isPrimary).toBe(true);
     expect(res.body.data.licenseType).toBe('artisan_uploaded');
   });
+
+  it('returns honest isVerifiedArtisan=false provenance for unverified reference product', async () => {
+    let callIdx = 0;
+    vi.spyOn(db, 'select').mockImplementation((() => ({
+      from: vi.fn().mockImplementation(() => {
+        callIdx += 1;
+        if (callIdx === 1) {
+          return {
+            leftJoin: vi.fn().mockReturnValue({
+              leftJoin: vi.fn().mockReturnValue({
+                leftJoin: vi.fn().mockReturnValue({
+                  where: vi.fn().mockResolvedValue([
+                    {
+                      product: sampleDbRow.product,
+                      artisan: null,
+                      district: { name: 'Lucknow', slug: 'lucknow' },
+                      craft: {
+                        slug: 'lucknow-chikankari',
+                        name: 'Lucknow Chikankari',
+                        giRegistered: true,
+                        giRegistrationNumber: '119',
+                      },
+                    },
+                  ]),
+                }),
+              }),
+            }),
+          };
+        }
+        if (callIdx === 2) {
+          return {
+            where: vi.fn().mockResolvedValue([]),
+          };
+        }
+        return {
+          where: vi.fn().mockReturnValue({
+            orderBy: vi.fn().mockResolvedValue([]),
+          }),
+        };
+      }),
+    })) as unknown as typeof db.select);
+
+    const res = await request(app).get(`/api/products/${sampleProductUuid}/provenance`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.ok).toBe(true);
+    expect(res.body.data.isVerifiedArtisan).toBe(false);
+    expect(res.body.data.isGiCertified).toBe(false);
+    expect(res.body.data.certificate).toBeNull();
+  });
 });

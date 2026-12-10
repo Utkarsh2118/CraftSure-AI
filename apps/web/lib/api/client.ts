@@ -23,7 +23,26 @@ import type {
 } from '@craftsure/shared-types';
 import { PRODUCTS } from '../data/catalogue';
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL?.trim() || 'http://localhost:4000/api';
+const RAW_API_BASE = process.env.NEXT_PUBLIC_API_URL?.trim();
+const API_BASE = (
+  RAW_API_BASE || (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:4000/api')
+).replace(/\/+$/, '');
+
+function buildApiUrl(path: string): string {
+  if (!API_BASE) {
+    throw new ApiClientError(
+      500,
+      'CraftSure API base URL (NEXT_PUBLIC_API_URL) is not configured.',
+      'CONFIG_ERROR',
+    );
+  }
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return `${API_BASE}${normalizedPath}`;
+}
+
+export const PUBLIC_CATALOGUE_TIMEOUT_MS = 35000;
+export const PUBLIC_CATALOGUE_TIMEOUT_MESSAGE =
+  'The CraftSure catalogue service is taking longer than expected to respond (it may be waking up). Please try again.';
 
 /**
  * Structured API client error representing HTTP 4xx or backend rejections.
@@ -286,7 +305,11 @@ export interface AdminAuditLogEntry {
 
 async function fetchOptionalResource<T>(
   url: string,
-  options?: RequestInit & { token?: string | undefined },
+  options?: RequestInit & {
+    token?: string | undefined;
+    timeoutMs?: number | undefined;
+    timeoutMessage?: string | undefined;
+  },
 ): Promise<T | null> {
   try {
     return await fetchAuthenticated<T>(url, options);
@@ -348,42 +371,184 @@ export interface ArtisanProductInput {
   tags?: string[] | undefined;
 }
 
+export interface AdminOrderSummary {
+  totalOrders: number;
+  pendingOrders: number;
+  confirmedOrders: number;
+  shippedOrders: number;
+  deliveredOrders: number;
+  cancelledOrders: number;
+  paidRevenuePaise: number;
+  pendingPaymentCount: number;
+}
+
+export interface AdminOrderItem {
+  id: string;
+  buyerId: string | null;
+  buyerName: string;
+  buyerEmail: string;
+  buyerPhone: string;
+  status: string;
+  paymentMethod: string;
+  paymentStatus: string;
+  razorpayOrderId: string | null;
+  razorpayPaymentId: string | null;
+  totalInPaise: number;
+  shippingCity: string;
+  shippingState: string;
+  shippingPincode: string;
+  createdAt: string;
+  updatedAt: string;
+  lineItems: Array<{
+    productId: string;
+    quantity: number;
+    snapshotPriceInPaise: number;
+    snapshotTitle: string;
+    snapshotImageUrl?: string | null;
+  }>;
+}
+
+export interface ProductProvenanceData {
+  productId: string;
+  isVerifiedArtisan: boolean;
+  isGiCertified: boolean;
+  attributionText?: string | null;
+  originDistrict: string | null;
+  originCluster: string | null;
+  districtSlug: string | null;
+  craft: {
+    slug: string;
+    name: string;
+    giRegistered: boolean;
+    giRegistrationNumber?: string | null;
+  } | null;
+  officialCitation: {
+    sourceTitle: string;
+    sourceCitation: string;
+    isOdopRecognized: boolean;
+  } | null;
+  artisan: {
+    id: string;
+    shopName: string;
+    approvalStatus: string;
+    verificationTier: string;
+    giAuthorizationStatus: string;
+    giAuthorizedUserNumber?: string | null;
+  } | null;
+  certificate: {
+    id: string;
+    certificateCode: string;
+    status: string;
+    provenanceHash: string;
+    issuedAt: string;
+    revocationReason?: string | null;
+  } | null;
+  verificationHistory: Array<{
+    action: string;
+    targetEntity: string;
+    timestamp: string;
+  }>;
+}
+
+export interface CertificateVerificationData {
+  certificate: {
+    id: string;
+    certificateCode: string;
+    status: string;
+    revocationReason?: string | null;
+    craftOriginSummary: string;
+    verificationTier: string;
+    giAuthorizationStatus: string;
+    giAuthorizedUserNumber?: string | null;
+    provenanceHash: string;
+    hashValid: boolean;
+    issuedAt: string;
+    revokedAt?: string | null;
+  };
+  product: {
+    id: string;
+    title: string;
+    category: string | null;
+    craftType: string;
+    originDistrict: string | null;
+    originCluster: string | null;
+    status: string;
+  } | null;
+  artisan: {
+    id: string;
+    shopName: string;
+    locationCity: string;
+    locationState: string;
+    approvalStatus: string;
+  } | null;
+  craft: {
+    slug: string;
+    name: string;
+    giRegistered: boolean;
+    giRegistrationNumber?: string | null;
+  } | null;
+  district: {
+    slug: string;
+    name: string;
+    division: string;
+  } | null;
+  verificationHistory: Array<{
+    action: string;
+    timestamp: string;
+  }>;
+}
+
 export const api = {
   async getDistricts(division?: string): Promise<District[]> {
-    const url = new URL(`${API_BASE}/districts`);
+    const url = new URL(buildApiUrl('/districts'));
     if (division) url.searchParams.set('division', division);
     url.searchParams.set('pageSize', '50');
 
-    const data = await fetchAuthenticated<PaginatedResponse<District> | District[]>(url.toString());
+    const data = await fetchAuthenticated<PaginatedResponse<District> | District[]>(url.toString(), {
+      timeoutMs: PUBLIC_CATALOGUE_TIMEOUT_MS,
+      timeoutMessage: PUBLIC_CATALOGUE_TIMEOUT_MESSAGE,
+    });
     return Array.isArray(data) ? data : data.items;
   },
 
   async getDistrict(slug: string): Promise<{ district: District; crafts: DistrictCraftLink[] } | null> {
     return fetchOptionalResource<{ district: District; crafts: DistrictCraftLink[] }>(
-      `${API_BASE}/districts/${encodeURIComponent(slug)}`,
+      buildApiUrl(`/districts/${encodeURIComponent(slug)}`),
+      {
+        timeoutMs: PUBLIC_CATALOGUE_TIMEOUT_MS,
+        timeoutMessage: PUBLIC_CATALOGUE_TIMEOUT_MESSAGE,
+      },
     );
   },
 
   async getCrafts(category?: string, giOnly?: boolean): Promise<CraftDefinition[]> {
-    const url = new URL(`${API_BASE}/crafts`);
+    const url = new URL(buildApiUrl('/crafts'));
     if (category) url.searchParams.set('category', category);
     if (giOnly) url.searchParams.set('giOnly', 'true');
     url.searchParams.set('pageSize', '50');
 
     const data = await fetchAuthenticated<PaginatedResponse<CraftDefinition> | CraftDefinition[]>(
       url.toString(),
+      {
+        timeoutMs: PUBLIC_CATALOGUE_TIMEOUT_MS,
+        timeoutMessage: PUBLIC_CATALOGUE_TIMEOUT_MESSAGE,
+      },
     );
     return Array.isArray(data) ? data : data.items;
   },
 
   async getCraft(slug: string): Promise<{ craft: CraftDefinition; districts: CraftDistrictLink[] } | null> {
     return fetchOptionalResource<{ craft: CraftDefinition; districts: CraftDistrictLink[] }>(
-      `${API_BASE}/crafts/${encodeURIComponent(slug)}`,
+      buildApiUrl(`/crafts/${encodeURIComponent(slug)}`),
+      {
+        timeoutMs: PUBLIC_CATALOGUE_TIMEOUT_MS,
+        timeoutMessage: PUBLIC_CATALOGUE_TIMEOUT_MESSAGE,
+      },
     );
   },
 
   async getProducts(params?: ProductFilterParams & { q?: string }): Promise<Product[]> {
-    const url = new URL(`${API_BASE}/products`);
+    const url = new URL(buildApiUrl('/products'));
     if (params?.district) url.searchParams.set('district', params.district);
     if (params?.category) url.searchParams.set('category', params.category);
     if (params?.craft) url.searchParams.set('craft', params.craft);
@@ -392,12 +557,18 @@ export const api = {
     if (params?.sort) url.searchParams.set('sort', params.sort);
     url.searchParams.set('pageSize', '50');
 
-    const data = await fetchAuthenticated<PaginatedResponse<Product> | Product[]>(url.toString());
+    const data = await fetchAuthenticated<PaginatedResponse<Product> | Product[]>(url.toString(), {
+      timeoutMs: PUBLIC_CATALOGUE_TIMEOUT_MS,
+      timeoutMessage: PUBLIC_CATALOGUE_TIMEOUT_MESSAGE,
+    });
     return Array.isArray(data) ? data : data.items;
   },
 
   async getProduct(id: string): Promise<Product | null> {
-    return fetchOptionalResource<Product>(`${API_BASE}/products/${encodeURIComponent(id)}`);
+    return fetchOptionalResource<Product>(buildApiUrl(`/products/${encodeURIComponent(id)}`), {
+      timeoutMs: PUBLIC_CATALOGUE_TIMEOUT_MS,
+      timeoutMessage: PUBLIC_CATALOGUE_TIMEOUT_MESSAGE,
+    });
   },
 
   // ── Orders & Payments API ───────────────────────────────────────────────────
@@ -641,10 +812,87 @@ export const api = {
     });
   },
 
+  // ── D1 & D2: Admin Orders, Provenance & Authenticity Certificates ───────────
+  async getAdminOrders(
+    token: string,
+    status?: string,
+    paymentStatus?: string,
+  ): Promise<{ orders: AdminOrderItem[]; summary: AdminOrderSummary }> {
+    const url = new URL(`${API_BASE}/admin/orders`);
+    if (status && status !== 'all') url.searchParams.set('status', status);
+    if (paymentStatus && paymentStatus !== 'all') {
+      url.searchParams.set('paymentStatus', paymentStatus);
+    }
+    return fetchAuthenticated<{ orders: AdminOrderItem[]; summary: AdminOrderSummary }>(
+      url.toString(),
+      { token },
+    );
+  },
+
+  async updateAdminOrderStatus(
+    id: string,
+    payload: { status: 'confirmed' | 'shipped' | 'delivered' | 'cancelled'; note?: string },
+    token: string,
+  ): Promise<{ id: string; status: string; paymentStatus: string }> {
+    return fetchAuthenticated<{ id: string; status: string; paymentStatus: string }>(
+      `${API_BASE}/admin/orders/${encodeURIComponent(id)}/status`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        token,
+      },
+    );
+  },
+
+  async issueProductCertificate(
+    productId: string,
+    token: string,
+  ): Promise<{ id: string; certificateCode: string; status: string; provenanceHash: string }> {
+    return fetchAuthenticated<{
+      id: string;
+      certificateCode: string;
+      status: string;
+      provenanceHash: string;
+    }>(`${API_BASE}/admin/products/${encodeURIComponent(productId)}/certificate`, {
+      method: 'POST',
+      token,
+    });
+  },
+
+  async revokeProductCertificate(
+    certificateId: string,
+    reason: string,
+    token: string,
+  ): Promise<{ id: string; certificateCode: string; status: string }> {
+    return fetchAuthenticated<{ id: string; certificateCode: string; status: string }>(
+      `${API_BASE}/admin/certificates/${encodeURIComponent(certificateId)}/revoke`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason }),
+        token,
+      },
+    );
+  },
+
+  async getProductProvenance(productId: string): Promise<ProductProvenanceData | null> {
+    return fetchOptionalResource<ProductProvenanceData>(
+      `${API_BASE}/products/${encodeURIComponent(productId)}/provenance`,
+    );
+  },
+
+  async verifyProvenanceCertificate(code: string): Promise<CertificateVerificationData | null> {
+    return fetchOptionalResource<CertificateVerificationData>(
+      `${API_BASE}/provenance/verify/${encodeURIComponent(code)}`,
+    );
+  },
+
   // ── Auth & Identity API ─────────────────────────────────────────────────────
   async getCurrentUser(token: string): Promise<User> {
     return fetchAuthenticated<User>(`${API_BASE}/auth/me`, {
       token,
+      timeoutMs: 25000,
     });
   },
 
