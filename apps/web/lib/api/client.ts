@@ -20,6 +20,14 @@ import type {
   CreatePaymentOrderResponse,
   VerifyPaymentRequest,
   VerifyPaymentResponse,
+  SendRegistrationOtpRequest,
+  SendRegistrationOtpResponse,
+  VerifyRegistrationOtpResponse,
+  CompleteRegistrationRequest,
+  SendPhoneLinkOtpRequest,
+  SendCheckoutOtpResponse,
+  VerifyCheckoutOtpRequest,
+  VerifyCheckoutOtpResponse,
 } from '@craftsure/shared-types';
 import { PRODUCTS } from '../data/catalogue';
 
@@ -272,6 +280,8 @@ export interface CreateOrderInput {
     snapshotImageUrl?: string | null;
   }>;
   paymentMethod?: 'upi' | 'card' | 'cod';
+  checkoutOtpChallengeId: string;
+  checkoutOtpToken: string;
 }
 
 export interface RegisterArtisanInput {
@@ -934,6 +944,102 @@ export const api = {
       timeoutMs: 55_000,
       timeoutMessage: 'Visual craft analysis timed out. Please try again.',
     });
+  },
+
+  // ── Buyer Email OTP (Registration, Checkout) ────────────────────────────────
+  async sendRegistrationOtp(
+    payload: SendRegistrationOtpRequest,
+  ): Promise<SendRegistrationOtpResponse> {
+    return fetchAuthenticated<SendRegistrationOtpResponse>(
+      buildApiUrl('/auth/register/send-otp'),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  async verifyRegistrationOtp(payload: {
+    challengeId: string;
+    otp: string;
+  }): Promise<VerifyRegistrationOtpResponse> {
+    return fetchAuthenticated<VerifyRegistrationOtpResponse>(
+      buildApiUrl('/auth/register/verify-otp'),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  async completeBuyerRegistration(payload: CompleteRegistrationRequest): Promise<{
+    user: {
+      id: string;
+      email: string;
+      emailVerified: boolean;
+      emailVerifiedAt: string;
+      role: UserRole;
+      displayName: string;
+      phone: string | null;
+      phoneVerified: boolean;
+      phoneVerifiedAt: string | null;
+    };
+  }> {
+    return fetchAuthenticated(buildApiUrl('/auth/register/complete'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async sendPhoneLinkOtp(
+    payload: SendPhoneLinkOtpRequest,
+    token: string,
+  ): Promise<SendRegistrationOtpResponse> {
+    return fetchAuthenticated<SendRegistrationOtpResponse>(buildApiUrl('/auth/phone/send-otp'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      token,
+    });
+  },
+
+  async verifyPhoneLinkOtp(
+    payload: { challengeId: string; otp: string },
+    token: string,
+  ): Promise<{ phone: string; phoneVerified: boolean; phoneVerifiedAt: string }> {
+    return fetchAuthenticated(buildApiUrl('/auth/phone/verify'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      token,
+    });
+  },
+
+  async sendCheckoutOtp(token: string): Promise<SendCheckoutOtpResponse> {
+    return fetchAuthenticated<SendCheckoutOtpResponse>(buildApiUrl('/orders/checkout-otp/send'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+      token,
+    });
+  },
+
+  async verifyCheckoutOtp(
+    payload: VerifyCheckoutOtpRequest,
+    token: string,
+  ): Promise<VerifyCheckoutOtpResponse> {
+    return fetchAuthenticated<VerifyCheckoutOtpResponse>(
+      buildApiUrl('/orders/checkout-otp/verify'),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        token,
+      },
+    );
   },
 };
 

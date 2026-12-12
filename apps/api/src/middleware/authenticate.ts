@@ -8,8 +8,13 @@ import { users as usersTable } from '../db/schema';
 export interface AuthenticatedUser {
   readonly id: string;
   readonly email: string;
+  readonly emailVerified?: boolean;
+  readonly emailVerifiedAt?: string | null;
   readonly role: UserRole;
   readonly displayName?: string;
+  readonly phone?: string | null;
+  readonly phoneVerified?: boolean;
+  readonly phoneVerifiedAt?: string | null;
 }
 
 declare global {
@@ -29,36 +34,48 @@ export const DEMO_TOKENS: Record<string, AuthenticatedUser> = {
   'demo-platform-admin': {
     id: 'user-platform-admin-01',
     email: 'admin@craftsure.ai',
+    emailVerified: true,
+    emailVerifiedAt: '2026-01-01T00:00:00.000Z',
     role: 'platform_admin',
     displayName: 'Platform Administrator',
   },
   'demo-platform_admin': {
     id: 'user-platform-admin-01',
     email: 'admin@craftsure.ai',
+    emailVerified: true,
+    emailVerifiedAt: '2026-01-01T00:00:00.000Z',
     role: 'platform_admin',
     displayName: 'Platform Administrator',
   },
   'demo-store-admin': {
     id: 'user-store-admin-01',
     email: 'curator@craftsure.ai',
+    emailVerified: true,
+    emailVerifiedAt: '2026-01-01T00:00:00.000Z',
     role: 'store_admin',
     displayName: 'Regional Store Curator',
   },
   'demo-store_admin': {
     id: 'user-store-admin-01',
     email: 'curator@craftsure.ai',
+    emailVerified: true,
+    emailVerifiedAt: '2026-01-01T00:00:00.000Z',
     role: 'store_admin',
     displayName: 'Regional Store Curator',
   },
   'demo-artisan': {
     id: 'user-artisan-01',
     email: 'ramzan.ali@craftsure.ai',
+    emailVerified: true,
+    emailVerifiedAt: '2026-01-01T00:00:00.000Z',
     role: 'artisan',
     displayName: 'Master Weaver Ramzan Ali',
   },
   'demo-buyer': {
     id: 'user-buyer-01',
     email: 'ananya.sharma@example.in',
+    emailVerified: true,
+    emailVerifiedAt: '2026-01-01T00:00:00.000Z',
     role: 'buyer',
     displayName: 'Ananya Sharma',
   },
@@ -76,6 +93,14 @@ function parseUserRole(role: unknown): UserRole | null {
     return role as UserRole;
   }
   return null;
+}
+
+function parseConfirmedTimestamp(rawTimestamp: unknown): Date | null {
+  if (typeof rawTimestamp !== 'string' || !rawTimestamp.trim()) {
+    return null;
+  }
+  const parsed = new Date(rawTimestamp);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
 /**
@@ -150,15 +175,41 @@ export async function authenticateToken(
       .from(usersTable)
       .where(eq(usersTable.id, authUser.id));
 
+    const confirmedEmailAt = parseConfirmedTimestamp(authUser.email_confirmed_at);
+    const authEmailNormalized = authUser.email?.trim().toLowerCase() ?? null;
+
     if (existingUser) {
-      dbUser = existingUser;
+      const emailMatches =
+        !authEmailNormalized || existingUser.email.trim().toLowerCase() === authEmailNormalized;
+
+      if (!existingUser.emailVerified && confirmedEmailAt && emailMatches) {
+        const [updatedUser] = await db
+          .update(usersTable)
+          .set({
+            emailVerified: true,
+            emailVerifiedAt: confirmedEmailAt,
+            updatedAt: new Date(),
+          })
+          .where(eq(usersTable.id, existingUser.id))
+          .returning();
+        dbUser = updatedUser ?? {
+          ...existingUser,
+          emailVerified: true,
+          emailVerifiedAt: confirmedEmailAt,
+        };
+      } else {
+        dbUser = existingUser;
+      }
     } else {
-      // Lazy provision registered Supabase user with strictly 'buyer' role
+      // Lazy provision registered Supabase user with strictly 'buyer' role.
+      // Only mark emailVerified when trusted Supabase email_confirmed_at is present.
       const [newlyProvisioned] = await db
         .insert(usersTable)
         .values({
           id: authUser.id,
           email: authUser.email ?? `${authUser.id}@craftsure.ai`,
+          emailVerified: confirmedEmailAt !== null,
+          emailVerifiedAt: confirmedEmailAt,
           role: 'buyer',
           displayName: defaultDisplayName,
         })
@@ -204,8 +255,13 @@ export async function authenticateToken(
   req.user = {
     id: authUser.id,
     email: authUser.email ?? dbUser.email,
+    emailVerified: dbUser.emailVerified ?? false,
+    emailVerifiedAt: dbUser.emailVerifiedAt ? dbUser.emailVerifiedAt.toISOString() : null,
     role: userRole,
     displayName: dbUser.displayName,
+    phone: dbUser.phone ?? null,
+    phoneVerified: dbUser.phoneVerified ?? false,
+    phoneVerifiedAt: dbUser.phoneVerifiedAt ? dbUser.phoneVerifiedAt.toISOString() : null,
   };
 
   next();

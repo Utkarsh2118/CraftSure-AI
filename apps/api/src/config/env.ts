@@ -15,6 +15,9 @@ export interface AppConfig {
   readonly RAZORPAY_KEY_ID: string;
   readonly RAZORPAY_KEY_SECRET: string;
   readonly RAZORPAY_WEBHOOK_SECRET: string;
+  readonly OTP_PEPPER_SECRET: string;
+  readonly RESEND_API_KEY: string;
+  readonly OTP_FROM_EMAIL: string;
 }
 
 export const env: AppConfig = {
@@ -28,5 +31,8 @@ export const env: AppConfig = {
   RAZORPAY_KEY_ID: process.env['RAZORPAY_KEY_ID'] ?? '',
   RAZORPAY_KEY_SECRET: process.env['RAZORPAY_KEY_SECRET'] ?? '',
   RAZORPAY_WEBHOOK_SECRET: process.env['RAZORPAY_WEBHOOK_SECRET'] ?? '',
+  OTP_PEPPER_SECRET: process.env['OTP_PEPPER_SECRET'] ?? '',
+  RESEND_API_KEY: process.env['RESEND_API_KEY'] ?? '',
+  OTP_FROM_EMAIL: process.env['OTP_FROM_EMAIL'] ?? '',
 };
 

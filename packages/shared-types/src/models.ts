@@ -64,6 +64,11 @@ export interface Location {
 export interface User {
   readonly id: string;
   readonly email: string;
+  readonly emailVerified?: boolean | undefined;
+  readonly emailVerifiedAt?: string | null | undefined; // ISO 8601
+  readonly phone?: string | null | undefined;
+  readonly phoneVerified?: boolean | undefined;
+  readonly phoneVerifiedAt?: string | null | undefined; // ISO 8601
   readonly role: UserRole;
   readonly displayName: string;
   readonly avatarUrl: string | null;

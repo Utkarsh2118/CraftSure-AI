@@ -50,6 +50,13 @@
       "when": 1796400000000,
       "tag": "0006_provisional_active_certificate_unique",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796900000000,
+      "tag": "0007_buyer_phone_otp_foundation",
+      "breakpoints": true
     }
   ]
 }
