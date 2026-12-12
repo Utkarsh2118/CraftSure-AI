@@ -19,12 +19,27 @@ import {
 
 import { Header } from '@/components/layout/Header/Header';
 import { GoogleButton } from '@/components/auth/GoogleButton';
-import { signUpWithPassword } from '@/lib/supabase/client';
+import {
+  EmailOtpVerifier,
+  type RegistrationEmailVerifiedResult,
+} from '@/components/auth/EmailOtpVerifier';
+import { api, ApiClientError } from '@/lib/api/client';
+import { signInWithPassword } from '@/lib/supabase/client';
 import { useAuth } from '@/lib/auth/AuthContext';
 import { resolvePostAuthRoute } from '@/lib/auth/routing';
 import styles from './page.module.css';
 
-function mapSignupError(error: Error): string {
+function mapSignupError(err: unknown): string {
+  if (err instanceof ApiClientError) {
+    if (err.code === 'EMAIL_PROVIDER_NOT_CONFIGURED' || err.status === 503) {
+      return 'Email verification service is currently unavailable. Please try again later.';
+    }
+    if (err.code === 'EMAIL_ALREADY_IN_USE') {
+      return 'An account with this email address already exists. Please sign in instead.';
+    }
+    return err.message;
+  }
+  const error = err instanceof Error ? err : new Error(String(err));
   const msg = error.message.toLowerCase();
   if (
     msg.includes('user already registered') ||
@@ -83,12 +98,16 @@ function SignUpContent() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [verifiedOtp, setVerifiedOtp] = useState<
+    (RegistrationEmailVerifiedResult & { readonly verifiedEmail: string }) | null
+  >(null);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [verificationEmail, setVerificationEmail] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setError(null);
 
     const cleanName = name.trim();
@@ -97,7 +116,7 @@ function SignUpContent() {
       return;
     }
 
-    const cleanEmail = email.trim();
+    const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       setError('Please enter a valid email address.');
       return;
@@ -113,33 +132,47 @@ function SignUpContent() {
       return;
     }
 
+    if (!verifiedOtp || verifiedOtp.verifiedEmail !== cleanEmail) {
+      setError('Please verify your email address with an OTP before creating your account.');
+      return;
+    }
+
+    const expiresAtMs = Date.parse(verifiedOtp.expiresAt);
+    if (Number.isNaN(expiresAtMs) || Date.now() >= expiresAtMs) {
+      setVerifiedOtp(null);
+      setError('Your email verification has expired. Please request and verify a new OTP.');
+      return;
+    }
+
     setIsSubmitting(true);
 
     try {
-      const { data, error: signUpError } = await signUpWithPassword(cleanEmail, password, cleanName);
+      await api.completeBuyerRegistration({
+        challengeId: verifiedOtp.challengeId,
+        registrationToken: verifiedOtp.registrationToken,
+        email: cleanEmail,
+        password,
+        displayName: cleanName,
+      });
 
-      if (signUpError) {
+      const { data, error: signInError } = await signInWithPassword(cleanEmail, password);
+
+      if (signInError) {
         setIsSubmitting(false);
-        setError(mapSignupError(signUpError));
+        if (signInError.message.toLowerCase().includes('email not confirmed')) {
+          setVerificationEmail(cleanEmail);
+          return;
+        }
+        setError('Account created, but automatic sign-in failed. Please sign in to continue.');
         return;
       }
 
-      // Check if Supabase detected a pre-existing user (empty identities array)
-      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
-        setIsSubmitting(false);
-        setError('An account with this email address already exists. Please sign in instead.');
-        return;
-      }
-
-      // Supabase email confirmation check:
-      // If signup succeeds but session is null, email confirmation is required.
-      if (!data.session) {
+      if (!data.session?.access_token) {
         setIsSubmitting(false);
         setVerificationEmail(cleanEmail);
         return;
       }
 
-      // Active session established immediately: sync backend role BEFORE redirecting
       const synced = await syncSessionProfile(data.session.access_token);
       if (!synced) {
         setIsSubmitting(false);
@@ -156,11 +189,10 @@ function SignUpContent() {
       router.push(targetRoute);
     } catch (err) {
       setIsSubmitting(false);
-      setError(
-        err instanceof Error
-          ? mapSignupError(err)
-          : 'An unexpected error occurred during registration. Please try again.',
-      );
+      if (err instanceof ApiClientError && err.code === 'OTP_TOKEN_INVALID') {
+        setVerifiedOtp(null);
+      }
+      setError(mapSignupError(err));
     }
   };
 
@@ -334,7 +366,13 @@ function SignUpContent() {
                     autoComplete="email"
                     disabled={isSubmitting}
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      if (verifiedOtp) {
+                        setVerifiedOtp(null);
+                      }
+                      setError(null);
+                    }}
                     placeholder="name@example.com"
                     className={styles.input}
                   />
@@ -405,6 +443,22 @@ function SignUpContent() {
                     {showConfirmPassword ? <EyeOff size={18} /> : <Eye size={18} />}
                   </button>
                 </div>
+              </div>
+
+              {/* EMAIL OTP VERIFICATION */}
+              <div className={styles.fieldGroup}>
+                <EmailOtpVerifier
+                  email={email}
+                  disabled={isSubmitting}
+                  onVerified={(result) => {
+                    setError(null);
+                    setVerifiedOtp({
+                      ...result,
+                      verifiedEmail: email.trim().toLowerCase(),
+                    });
+                  }}
+                  onReset={() => setVerifiedOtp(null)}
+                />
               </div>
 
               {/* SUBMIT BUTTON */}

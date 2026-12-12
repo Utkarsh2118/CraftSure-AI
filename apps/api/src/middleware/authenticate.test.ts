@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Request, Response, NextFunction } from 'express';
+import request from 'supertest';
+import { createApp } from '../app';
 import { authenticateToken, requireAuth, DEMO_TOKENS } from './authenticate';
 import * as supabaseLib from '../lib/supabase';
 import { db } from '../db/client';
@@ -503,5 +505,233 @@ describe('requireAuth middleware', () => {
 
     requireAuth(req, res, next);
     expect(nextCalled).toBe(true);
+  });
+});
+
+describe('Email Verification & OAuth Lazy Provisioning Synchronization', () => {
+  const originalNodeEnv = process.env['NODE_ENV'];
+
+  beforeEach(() => {
+    process.env['NODE_ENV'] = 'test';
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    process.env['NODE_ENV'] = originalNodeEnv;
+  });
+
+  it('GET /api/auth/me returns emailVerified and emailVerifiedAt from DB user record', async () => {
+    const app = createApp();
+    const verifiedAt = new Date('2026-12-10T09:15:00.000Z');
+
+    vi.spyOn(supabaseLib, 'verifySupabaseToken').mockResolvedValueOnce({
+      user: {
+        id: 'oauth-user-1',
+        email: 'oauth.buyer@example.com',
+        email_confirmed_at: '2026-12-10T09:15:00.000Z',
+        user_metadata: { full_name: 'OAuth Buyer' },
+      } as unknown as User,
+      error: null,
+    });
+
+    vi.spyOn(db, 'select').mockImplementationOnce((() => ({
+      from: () => ({
+        where: vi.fn().mockResolvedValue([
+          {
+            id: 'oauth-user-1',
+            email: 'oauth.buyer@example.com',
+            emailVerified: true,
+            emailVerifiedAt: verifiedAt,
+            phone: null,
+            phoneVerified: false,
+            phoneVerifiedAt: null,
+            role: 'buyer',
+            displayName: 'OAuth Buyer',
+          },
+        ]),
+      }),
+    })) as unknown as typeof db.select);
+
+    const res = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', 'Bearer real-jwt-token');
+
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({
+      id: 'oauth-user-1',
+      email: 'oauth.buyer@example.com',
+      emailVerified: true,
+      emailVerifiedAt: '2026-12-10T09:15:00.000Z',
+      role: 'buyer',
+    });
+  });
+
+  it('lazy-provisions confirmed OAuth user with emailVerified=true and unconfirmed OAuth user with emailVerified=false', async () => {
+    const insertedValues: Array<Record<string, unknown>> = [];
+
+    // 1. Confirmed OAuth user (email_confirmed_at present)
+    vi.spyOn(supabaseLib, 'verifySupabaseToken').mockResolvedValueOnce({
+      user: {
+        id: 'oauth-confirmed-1',
+        email: 'confirmed@example.com',
+        email_confirmed_at: '2026-12-10T10:00:00.000Z',
+        app_metadata: { provider: 'google' },
+        user_metadata: { full_name: 'Confirmed User' },
+      } as unknown as User,
+      error: null,
+    });
+    vi.spyOn(db, 'select').mockImplementationOnce((() => ({
+      from: () => ({ where: vi.fn().mockResolvedValue([]) }),
+    })) as unknown as typeof db.select);
+    vi.spyOn(db, 'insert').mockImplementationOnce((() => ({
+      values: (val: Record<string, unknown>) => {
+        insertedValues.push(val);
+        return {
+          onConflictDoNothing: () => ({
+            returning: vi.fn().mockResolvedValue([
+              {
+                ...val,
+                phone: null,
+                phoneVerified: false,
+                phoneVerifiedAt: null,
+              },
+            ]),
+          }),
+        };
+      },
+    })) as unknown as typeof db.insert);
+
+    const req1 = { headers: { authorization: 'Bearer jwt-confirmed' } } as Request;
+    await authenticateToken(req1, {} as Response, vi.fn());
+    expect(insertedValues[0]?.['emailVerified']).toBe(true);
+    expect(insertedValues[0]?.['emailVerifiedAt']).toEqual(new Date('2026-12-10T10:00:00.000Z'));
+    expect(req1.user?.emailVerified).toBe(true);
+    expect(req1.user?.emailVerifiedAt).toBe('2026-12-10T10:00:00.000Z');
+
+    // 2. Unconfirmed OAuth user (no email_confirmed_at, even with google provider & email present)
+    vi.spyOn(supabaseLib, 'verifySupabaseToken').mockResolvedValueOnce({
+      user: {
+        id: 'oauth-unconfirmed-1',
+        email: 'unconfirmed@example.com',
+        app_metadata: { provider: 'google' },
+        user_metadata: { full_name: 'Unconfirmed User' },
+      } as unknown as User,
+      error: null,
+    });
+    vi.spyOn(db, 'select').mockImplementationOnce((() => ({
+      from: () => ({ where: vi.fn().mockResolvedValue([]) }),
+    })) as unknown as typeof db.select);
+    vi.spyOn(db, 'insert').mockImplementationOnce((() => ({
+      values: (val: Record<string, unknown>) => {
+        insertedValues.push(val);
+        return {
+          onConflictDoNothing: () => ({
+            returning: vi.fn().mockResolvedValue([
+              {
+                ...val,
+                phone: null,
+                phoneVerified: false,
+                phoneVerifiedAt: null,
+              },
+            ]),
+          }),
+        };
+      },
+    })) as unknown as typeof db.insert);
+
+    const req2 = { headers: { authorization: 'Bearer jwt-unconfirmed' } } as Request;
+    await authenticateToken(req2, {} as Response, vi.fn());
+    expect(insertedValues[1]?.['emailVerified']).toBe(false);
+    expect(insertedValues[1]?.['emailVerifiedAt']).toBeNull();
+    expect(req2.user?.emailVerified).toBe(false);
+    expect(req2.user?.emailVerifiedAt).toBeNull();
+  });
+
+  it('synchronizes existing unverified user when Supabase confirms email, and never overwrites previously verified state with false', async () => {
+    // 1. Existing unverified user -> Supabase now has email_confirmed_at -> updates to true
+    vi.spyOn(supabaseLib, 'verifySupabaseToken').mockResolvedValueOnce({
+      user: {
+        id: 'existing-unverified-1',
+        email: 'sync@example.com',
+        email_confirmed_at: '2026-12-11T12:00:00.000Z',
+      } as unknown as User,
+      error: null,
+    });
+    vi.spyOn(db, 'select').mockImplementationOnce((() => ({
+      from: () => ({
+        where: vi.fn().mockResolvedValue([
+          {
+            id: 'existing-unverified-1',
+            email: 'sync@example.com',
+            emailVerified: false,
+            emailVerifiedAt: null,
+            phone: null,
+            phoneVerified: false,
+            phoneVerifiedAt: null,
+            role: 'buyer',
+            displayName: 'Sync Buyer',
+          },
+        ]),
+      }),
+    })) as unknown as typeof db.select);
+    const updateSpy = vi.spyOn(db, 'update').mockImplementationOnce((() => ({
+      set: () => ({
+        where: () => ({
+          returning: vi.fn().mockResolvedValue([
+            {
+              id: 'existing-unverified-1',
+              email: 'sync@example.com',
+              emailVerified: true,
+              emailVerifiedAt: new Date('2026-12-11T12:00:00.000Z'),
+              phone: null,
+              phoneVerified: false,
+              phoneVerifiedAt: null,
+              role: 'buyer',
+              displayName: 'Sync Buyer',
+            },
+          ]),
+        }),
+      }),
+    })) as unknown as typeof db.update);
+
+    const req1 = { headers: { authorization: 'Bearer jwt-sync' } } as Request;
+    await authenticateToken(req1, {} as Response, vi.fn());
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(req1.user?.emailVerified).toBe(true);
+    expect(req1.user?.emailVerifiedAt).toBe('2026-12-11T12:00:00.000Z');
+
+    // 2. Previously verified user -> Supabase token omits email_confirmed_at -> MUST stay true
+    const originalVerifiedAt = new Date('2026-12-01T08:00:00.000Z');
+    vi.spyOn(supabaseLib, 'verifySupabaseToken').mockResolvedValueOnce({
+      user: {
+        id: 'existing-verified-1',
+        email: 'verified@example.com',
+      } as unknown as User,
+      error: null,
+    });
+    vi.spyOn(db, 'select').mockImplementationOnce((() => ({
+      from: () => ({
+        where: vi.fn().mockResolvedValue([
+          {
+            id: 'existing-verified-1',
+            email: 'verified@example.com',
+            emailVerified: true,
+            emailVerifiedAt: originalVerifiedAt,
+            phone: null,
+            phoneVerified: false,
+            phoneVerifiedAt: null,
+            role: 'buyer',
+            displayName: 'Verified Buyer',
+          },
+        ]),
+      }),
+    })) as unknown as typeof db.select);
+    const noUpdateSpy = vi.spyOn(db, 'update');
+
+    const req2 = { headers: { authorization: 'Bearer jwt-preserve' } } as Request;
+    await authenticateToken(req2, {} as Response, vi.fn());
+    expect(noUpdateSpy).not.toHaveBeenCalled();
+    expect(req2.user?.emailVerified).toBe(true);
+    expect(req2.user?.emailVerifiedAt).toBe('2026-12-01T08:00:00.000Z');
   });
 });

@@ -411,4 +411,76 @@ describe('AuthContext Role Hardening (apps/web/lib/auth/AuthContext)', () => {
     expect(getUserSpy).toHaveBeenCalledTimes(2);
     expect(result.current.profileError).toBeNull();
   });
+
+  it('maps emailVerified, emailVerifiedAt, phone, phoneVerified, and phoneVerifiedAt from /api/auth/me and defaults cleanly when omitted', async () => {
+    const mockSupabase = {
+      auth: {
+        getSession: vi.fn().mockResolvedValue({
+          data: {
+            session: {
+              access_token: 'buyer-jwt',
+              user: { id: 'usr-buyer-1', email: 'buyer@craftsure.ai', user_metadata: {} },
+            },
+          },
+          error: null,
+        }),
+        onAuthStateChange: vi.fn().mockReturnValue({
+          data: { subscription: { unsubscribe: vi.fn() } },
+        }),
+      },
+    };
+
+    vi.spyOn(supabaseClientModule, 'getSupabaseBrowserClient').mockReturnValue(
+      mockSupabase as unknown as ReturnType<typeof supabaseClientModule.getSupabaseBrowserClient>,
+    );
+    vi.spyOn(api, 'getMyArtisanProfile').mockResolvedValue(null);
+
+    vi.spyOn(api, 'getCurrentUser').mockResolvedValueOnce({
+      id: 'usr-buyer-1',
+      email: 'buyer@craftsure.ai',
+      emailVerified: true,
+      emailVerifiedAt: '2026-12-10T09:30:00.000Z',
+      role: 'buyer',
+      displayName: 'Ananya',
+      avatarUrl: null,
+      phone: '+919876543210',
+      phoneVerified: true,
+      phoneVerifiedAt: '2026-12-10T10:00:00.000Z',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <AuthProvider>{children}</AuthProvider>
+    );
+
+    const { result, unmount } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    expect(result.current.profile?.emailVerified).toBe(true);
+    expect(result.current.profile?.emailVerifiedAt).toBe('2026-12-10T09:30:00.000Z');
+    expect(result.current.profile?.phone).toBe('+919876543210');
+    expect(result.current.profile?.phoneVerified).toBe(true);
+    expect(result.current.profile?.phoneVerifiedAt).toBe('2026-12-10T10:00:00.000Z');
+    unmount();
+
+    vi.spyOn(api, 'getCurrentUser').mockResolvedValueOnce({
+      id: 'usr-buyer-1',
+      email: 'buyer@craftsure.ai',
+      role: 'buyer',
+      displayName: 'Ananya',
+      avatarUrl: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    const { result: legacyResult } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(legacyResult.current.isLoading).toBe(false));
+
+    expect(legacyResult.current.profile?.emailVerified).toBe(false);
+    expect(legacyResult.current.profile?.emailVerifiedAt).toBeNull();
+    expect(legacyResult.current.profile?.phone).toBeNull();
+    expect(legacyResult.current.profile?.phoneVerified).toBe(false);
+    expect(legacyResult.current.profile?.phoneVerifiedAt).toBeNull();
+  });
 });

@@ -14,9 +14,14 @@ import { useCartStore } from '../store/cart';
 export interface AuthProfile {
   id: string;
   email: string;
+  emailVerified?: boolean;
+  emailVerifiedAt?: string | null;
   role: UserRole;
   displayName: string;
   avatarUrl?: string | null;
+  phone?: string | null;
+  phoneVerified?: boolean;
+  phoneVerifiedAt?: string | null;
 }
 
 export interface SyncedAuthState {
@@ -63,9 +68,14 @@ async function fallbackSyncSessionProfile(jwt: string): Promise<SyncedAuthState 
       profile: {
         id: dbUser.id,
         email: dbUser.email,
+        emailVerified: dbUser.emailVerified ?? false,
+        emailVerifiedAt: dbUser.emailVerifiedAt ?? null,
         role: dbUser.role,
         displayName: dbUser.displayName,
         avatarUrl: dbUser.avatarUrl,
+        phone: dbUser.phone ?? null,
+        phoneVerified: dbUser.phoneVerified ?? false,
+        phoneVerifiedAt: dbUser.phoneVerifiedAt ?? null,
       },
       artisanProfile: artisan,
     };
@@ -131,9 +141,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const syncedProfile: AuthProfile = {
           id: dbUser.id,
           email: dbUser.email,
+          emailVerified: dbUser.emailVerified ?? false,
+          emailVerifiedAt: dbUser.emailVerifiedAt ?? null,
           role: dbUser.role,
           displayName: dbUser.displayName,
           avatarUrl: dbUser.avatarUrl,
+          phone: dbUser.phone ?? null,
+          phoneVerified: dbUser.phoneVerified ?? false,
+          phoneVerifiedAt: dbUser.phoneVerifiedAt ?? null,
         };
 
         let syncedArtisan: ArtisanProfile | null = null;

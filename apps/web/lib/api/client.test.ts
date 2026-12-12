@@ -189,6 +189,8 @@ describe('Web API Client (apps/web/lib/api/client)', () => {
             snapshotTitle: 'Handcrafted Chikankari Kurta',
           },
         ],
+        checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+        checkoutOtpToken: 'checkout-otp-tok-1',
       };
 
       const order = await api.createOrder(payload, 'jwt-buyer-01');
@@ -250,6 +252,8 @@ describe('Web API Client (apps/web/lib/api/client)', () => {
             country: 'India',
           },
           lineItems: [],
+          checkoutOtpChallengeId: '00000000-0000-4000-8000-000000000099',
+          checkoutOtpToken: 'checkout-otp-tok-1',
         }),
       ).rejects.toThrow(ApiClientError);
     });
@@ -645,6 +649,206 @@ describe('Web API Client (apps/web/lib/api/client)', () => {
         code: 'TIMEOUT_ERROR',
         message: PUBLIC_CATALOGUE_TIMEOUT_MESSAGE,
       });
+    });
+  });
+
+  describe('Buyer Phone OTP API Client Methods', () => {
+    it('calls unauthenticated registration OTP endpoints with expected method, URL, and payload', async () => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            ok: true,
+            data: {
+              challengeId: 'chal-reg-1',
+              email: 'buyer@craftsure.ai',
+              maskedEmail: 'b***r@craftsure.ai',
+              expiresAt: '2026-12-10T10:05:00.000Z',
+            },
+          }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            ok: true,
+            data: {
+              verified: true,
+              challengeId: 'chal-reg-1',
+              email: 'buyer@craftsure.ai',
+              registrationToken: 'reg-tok-1',
+              expiresAt: '2026-12-10T10:10:00.000Z',
+            },
+          }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            ok: true,
+            data: {
+              user: {
+                id: 'usr-1',
+                email: 'buyer@craftsure.ai',
+                emailVerified: true,
+                emailVerifiedAt: '2026-12-10T10:02:00.000Z',
+                role: 'buyer',
+                displayName: 'Ananya',
+                phone: null,
+                phoneVerified: false,
+                phoneVerifiedAt: null,
+              },
+            },
+          }),
+        } as Response);
+
+      const sendRes = await api.sendRegistrationOtp({
+        email: 'buyer@craftsure.ai',
+      });
+      expect(sendRes.challengeId).toBe('chal-reg-1');
+      expect(sendRes.maskedEmail).toBe('b***r@craftsure.ai');
+
+      const verifyRes = await api.verifyRegistrationOtp({
+        challengeId: 'chal-reg-1',
+        otp: '123456',
+      });
+      expect(verifyRes.registrationToken).toBe('reg-tok-1');
+
+      const completeRes = await api.completeBuyerRegistration({
+        challengeId: 'chal-reg-1',
+        registrationToken: 'reg-tok-1',
+        email: 'buyer@craftsure.ai',
+        password: 'Password123!',
+        displayName: 'Ananya',
+      });
+      expect(completeRes.user.emailVerified).toBe(true);
+
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        1,
+        expect.stringMatching(/\/auth\/register\/send-otp$/),
+        expect.objectContaining({
+          method: 'POST',
+          headers: expect.not.objectContaining({ Authorization: expect.any(String) }),
+          body: JSON.stringify({ email: 'buyer@craftsure.ai' }),
+        }),
+      );
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        2,
+        expect.stringMatching(/\/auth\/register\/verify-otp$/),
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ challengeId: 'chal-reg-1', otp: '123456' }),
+        }),
+      );
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        3,
+        expect.stringMatching(/\/auth\/register\/complete$/),
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            challengeId: 'chal-reg-1',
+            registrationToken: 'reg-tok-1',
+            email: 'buyer@craftsure.ai',
+            password: 'Password123!',
+            displayName: 'Ananya',
+          }),
+        }),
+      );
+    });
+
+    it('calls authenticated phone-linking and checkout OTP endpoints without sending a phone number on checkout send', async () => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            ok: true,
+            data: {
+              challengeId: 'chal-link-1',
+              email: 'buyer@craftsure.ai',
+              maskedEmail: 'b***r@craftsure.ai',
+              phone: '+919876543210',
+              expiresAt: '2026-12-10T10:05:00.000Z',
+            },
+          }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            ok: true,
+            data: {
+              phone: '+919876543210',
+              phoneVerified: true,
+              phoneVerifiedAt: '2026-12-10T10:02:00.000Z',
+            },
+          }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            ok: true,
+            data: {
+              challengeId: 'chal-chk-1',
+              maskedEmail: 'b***r@craftsure.ai',
+              expiresAt: '2026-12-10T10:05:00.000Z',
+            },
+          }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            ok: true,
+            data: {
+              verified: true,
+              checkoutOtpToken: 'chk-tok-1',
+              expiresAt: '2026-12-10T10:10:00.000Z',
+            },
+          }),
+        } as Response);
+
+      await api.sendPhoneLinkOtp({ phone: '+919876543210' }, 'buyer-jwt');
+      await api.verifyPhoneLinkOtp({ challengeId: 'chal-link-1', otp: '123456' }, 'buyer-jwt');
+      const checkoutSend = await api.sendCheckoutOtp('buyer-jwt');
+      expect(checkoutSend.maskedEmail).toBe('b***r@craftsure.ai');
+      const checkoutVerify = await api.verifyCheckoutOtp(
+        { challengeId: 'chal-chk-1', otp: '654321' },
+        'buyer-jwt',
+      );
+      expect(checkoutVerify.checkoutOtpToken).toBe('chk-tok-1');
+
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        1,
+        expect.stringMatching(/\/auth\/phone\/send-otp$/),
+        expect.objectContaining({
+          method: 'POST',
+          headers: expect.objectContaining({ Authorization: 'Bearer buyer-jwt' }),
+        }),
+      );
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        2,
+        expect.stringMatching(/\/auth\/phone\/verify$/),
+        expect.objectContaining({
+          method: 'POST',
+          headers: expect.objectContaining({ Authorization: 'Bearer buyer-jwt' }),
+        }),
+      );
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        3,
+        expect.stringMatching(/\/orders\/checkout-otp\/send$/),
+        expect.objectContaining({
+          method: 'POST',
+          headers: expect.objectContaining({ Authorization: 'Bearer buyer-jwt' }),
+          body: '{}',
+        }),
+      );
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        4,
+        expect.stringMatching(/\/orders\/checkout-otp\/verify$/),
+        expect.objectContaining({
+          method: 'POST',
+          headers: expect.objectContaining({ Authorization: 'Bearer buyer-jwt' }),
+          body: JSON.stringify({ challengeId: 'chal-chk-1', otp: '654321' }),
+        }),
+      );
     });
   });
 });

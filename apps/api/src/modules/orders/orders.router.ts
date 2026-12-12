@@ -6,6 +6,7 @@ import type { ApiResponse, Order, OrderLineItem, OrderStatus } from '@craftsure/
 import { db, ordersTable, orderItemsTable, usersTable } from '../../database';
 import { requireAuth } from '../../middleware/authenticate';
 import { requireExactRole } from '../../middleware/requireRole';
+import { normalizeContactPhone, OtpError, otpService } from '../otp';
 import { paymentsService, PaymentError } from '../payments/payments.service';
 
 export const ordersRouter: Router = Router();
@@ -41,6 +42,116 @@ const createOrderSchema = z.object({
   shippingAddress: addressSchema,
   lineItems: z.array(lineItemSchema).min(1, 'Order must contain at least one item'),
   paymentMethod: z.enum(['upi', 'card', 'cod']).default('cod'),
+  checkoutOtpChallengeId: z.string().uuid(),
+  checkoutOtpToken: z.string().min(1),
+});
+
+const verifyCheckoutOtpSchema = z.object({
+  challengeId: z.string().uuid(),
+  otp: z.string().trim().regex(/^\d{6}$/, 'Verification code must be 6 digits.'),
+});
+
+/**
+ * POST /api/orders/checkout-otp/send
+ * Sends a fresh OTP strictly to the authenticated buyer's verified account email.
+ */
+ordersRouter.post('/checkout-otp/send', requireAuth, requireExactRole('buyer'), async (req: Request, res: Response) => {
+  const rawBody = (req.body ?? {}) as Record<string, unknown>;
+  if ('email' in rawBody || 'buyerEmail' in rawBody || 'phone' in rawBody || 'buyerPhone' in rawBody) {
+    res.status(400).json({
+      ok: false,
+      error: {
+        code: 'ALTERNATE_DESTINATION_NOT_ALLOWED',
+        message: 'Checkout OTP is always sent to your verified account email.',
+      },
+    } satisfies ApiResponse<never>);
+    return;
+  }
+
+  try {
+    const result = await otpService.sendOtp({
+      purpose: 'checkout_verification',
+      userId: req.user!.id,
+    });
+
+    res.json({
+      ok: true,
+      data: {
+        challengeId: result.challengeId,
+        maskedEmail: result.maskedEmail,
+        expiresAt: result.expiresAt,
+      },
+    } satisfies ApiResponse<{
+      challengeId: string;
+      maskedEmail: string;
+      expiresAt: string;
+    }>);
+  } catch (err) {
+    if (err instanceof OtpError) {
+      res.status(err.status).json({
+        ok: false,
+        error: { code: err.code, message: err.message },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+    res.status(500).json({
+      ok: false,
+      error: { code: 'OTP_ERROR', message: 'Unable to send checkout verification code.' },
+    } satisfies ApiResponse<never>);
+  }
+});
+
+/**
+ * POST /api/orders/checkout-otp/verify
+ * Verifies the buyer's checkout OTP and issues a single-use checkoutOtpToken.
+ */
+ordersRouter.post('/checkout-otp/verify', requireAuth, requireExactRole('buyer'), async (req: Request, res: Response) => {
+  const parseResult = verifyCheckoutOtpSchema.safeParse(req.body);
+  if (!parseResult.success) {
+    res.status(400).json({
+      ok: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'Invalid checkout OTP payload.',
+        details: parseResult.error.flatten().fieldErrors,
+      },
+    } satisfies ApiResponse<never>);
+    return;
+  }
+
+  try {
+    const verified = await otpService.verifyOtp({
+      challengeId: parseResult.data.challengeId,
+      otp: parseResult.data.otp,
+      purpose: 'checkout_verification',
+      userId: req.user!.id,
+    });
+
+    res.json({
+      ok: true,
+      data: {
+        verified: true,
+        checkoutOtpToken: verified.verificationToken,
+        expiresAt: verified.expiresAt,
+      },
+    } satisfies ApiResponse<{
+      verified: boolean;
+      checkoutOtpToken: string;
+      expiresAt: string;
+    }>);
+  } catch (err) {
+    if (err instanceof OtpError) {
+      res.status(err.status).json({
+        ok: false,
+        error: { code: err.code, message: err.message },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+    res.status(500).json({
+      ok: false,
+      error: { code: 'OTP_ERROR', message: 'Unable to verify checkout code.' },
+    } satisfies ApiResponse<never>);
+  }
 });
 
 /**
@@ -75,6 +186,24 @@ ordersRouter.post('/', requireAuth, requireExactRole('buyer'), async (req: Reque
           'Online payments (UPI/Card) must be initiated via /api/payments/create-order and verified before confirmation.',
       },
     } satisfies ApiResponse<never>);
+    return;
+  }
+
+  const normalizedContactPhone = (() => {
+    try {
+      return normalizeContactPhone(data.buyerPhone);
+    } catch (err) {
+      if (err instanceof OtpError) {
+        res.status(err.status).json({
+          ok: false,
+          error: { code: err.code, message: err.message },
+        } satisfies ApiResponse<never>);
+        return null;
+      }
+      throw err;
+    }
+  })();
+  if (!normalizedContactPhone) {
     return;
   }
 
@@ -129,6 +258,24 @@ ordersRouter.post('/', requireAuth, requireExactRole('buyer'), async (req: Reque
     const validBuyerId = isValidUuid(req.user?.id) ? req.user.id : null;
 
     await db.transaction(async (tx) => {
+      const consumedOtp = await otpService.consumeVerificationToken(
+        {
+          challengeId: data.checkoutOtpChallengeId,
+          verificationToken: data.checkoutOtpToken,
+          purpose: 'checkout_verification',
+          userId: req.user!.id,
+        },
+        tx,
+      );
+
+      if (data.buyerEmail.trim().toLowerCase() !== consumedOtp.email.toLowerCase()) {
+        throw new OtpError(
+          'Checkout email must match your verified account email.',
+          'EMAIL_MISMATCH',
+          403,
+        );
+      }
+
       // Atomically reserve/decrement inventory before creating the order
       await paymentsService.reserveInventoryInTx(tx, orderLineItems);
 
@@ -149,8 +296,8 @@ ordersRouter.post('/', requireAuth, requireExactRole('buyer'), async (req: Reque
         id: orderId,
         buyerId: validBuyerId,
         buyerName: data.buyerName,
-        buyerEmail: data.buyerEmail,
-        buyerPhone: data.buyerPhone,
+        buyerEmail: consumedOtp.email,
+        buyerPhone: normalizedContactPhone,
         status: 'confirmed',
         shippingAddressLine1: data.shippingAddress.line1,
         shippingAddressLine2: data.shippingAddress.line2 ?? null,
@@ -182,6 +329,13 @@ ordersRouter.post('/', requireAuth, requireExactRole('buyer'), async (req: Reque
 
     persistedInDb = true;
   } catch (dbErr) {
+    if (dbErr instanceof OtpError) {
+      res.status(dbErr.status).json({
+        ok: false,
+        error: { code: dbErr.code, message: dbErr.message },
+      } satisfies ApiResponse<never>);
+      return;
+    }
     if (dbErr instanceof PaymentError) {
       res.status(dbErr.status).json({
         ok: false,

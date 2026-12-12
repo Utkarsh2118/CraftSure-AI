@@ -23,4 +23,5 @@ export {
   orders as ordersTable,
   orderItems as orderItemsTable,
   provenanceCertificates as provenanceCertificatesTable,
+  otpChallenges as otpChallengesTable,
 } from '../db/schema';
