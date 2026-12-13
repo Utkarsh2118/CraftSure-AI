@@ -20,11 +20,203 @@ describe('API App Endpoints and Middleware', () => {
     });
   });
 
-  describe('CORS', () => {
-    it('handles OPTIONS preflight request', async () => {
+  describe('CORS & Security Headers', () => {
+    const originalNodeEnv = process.env['NODE_ENV'];
+    const originalCorsOrigin = process.env['CORS_ORIGIN'];
+
+    afterEach(() => {
+      process.env['NODE_ENV'] = originalNodeEnv;
+      if (originalCorsOrigin === undefined) {
+        delete process.env['CORS_ORIGIN'];
+      } else {
+        process.env['CORS_ORIGIN'] = originalCorsOrigin;
+      }
+    });
+
+    it('handles OPTIONS preflight for allowed localhost development origin with credentials and Vary: Origin', async () => {
       const res = await request(app).options('/health').set('Origin', 'http://localhost:3000');
       expect(res.status).toBe(204);
       expect(res.headers['access-control-allow-origin']).toBe('http://localhost:3000');
+      expect(res.headers['access-control-allow-credentials']).toBe('true');
+      expect(res.headers['access-control-allow-methods']).toBe('GET,POST,PATCH,DELETE,OPTIONS');
+      expect(res.headers['access-control-allow-headers']).toBe('Content-Type,Authorization');
+      expect(res.headers['vary']).toContain('Origin');
+    });
+
+    it('allows the production frontend origin on GET and OPTIONS preflight', async () => {
+      const preflight = await request(app)
+        .options('/health')
+        .set('Origin', 'https://craft-sure-ai.vercel.app');
+      expect(preflight.status).toBe(204);
+      expect(preflight.headers['access-control-allow-origin']).toBe(
+        'https://craft-sure-ai.vercel.app',
+      );
+      expect(preflight.headers['access-control-allow-credentials']).toBe('true');
+
+      const getRes = await request(app)
+        .get('/health')
+        .set('Origin', 'https://craft-sure-ai.vercel.app');
+      expect(getRes.status).toBe(200);
+      expect(getRes.headers['access-control-allow-origin']).toBe(
+        'https://craft-sure-ai.vercel.app',
+      );
+      expect(getRes.headers['access-control-allow-credentials']).toBe('true');
+      expect(getRes.headers['vary']).toContain('Origin');
+    });
+
+    it('rejects untrusted origins on GET and OPTIONS without emitting wildcard or allow-origin headers', async () => {
+      const preflight = await request(app)
+        .options('/health')
+        .set('Origin', 'https://evil.attacker.example');
+      expect(preflight.status).toBe(403);
+      expect(preflight.body.error.code).toBe('CORS_ORIGIN_DENIED');
+      expect(preflight.headers['access-control-allow-origin']).toBeUndefined();
+      expect(preflight.headers['access-control-allow-credentials']).toBeUndefined();
+      expect(preflight.headers['vary']).toContain('Origin');
+
+      const getRes = await request(app)
+        .get('/health')
+        .set('Origin', 'https://evil.attacker.example');
+      expect(getRes.status).toBe(403);
+      expect(getRes.headers['access-control-allow-origin']).toBeUndefined();
+      expect(getRes.headers['access-control-allow-credentials']).toBeUndefined();
+    });
+
+    it('ignores wildcard CORS_ORIGIN and rejects localhost in production unless explicitly allowed', async () => {
+      process.env['NODE_ENV'] = 'production';
+      process.env['CORS_ORIGIN'] = '*';
+      const prodApp = createApp();
+
+      const localhostRes = await request(prodApp)
+        .get('/health')
+        .set('Origin', 'http://localhost:3000');
+      expect(localhostRes.status).toBe(403);
+      expect(localhostRes.headers['access-control-allow-origin']).toBeUndefined();
+
+      const vercelRes = await request(prodApp)
+        .get('/health')
+        .set('Origin', 'https://craft-sure-ai.vercel.app');
+      expect(vercelRes.status).toBe(200);
+      expect(vercelRes.headers['access-control-allow-origin']).toBe(
+        'https://craft-sure-ai.vercel.app',
+      );
+      expect(vercelRes.headers['strict-transport-security']).toBe(
+        'max-age=31536000; includeSubDomains',
+      );
+    });
+
+    it('sets Helmet security headers, disables X-Powered-By, and omits HSTS outside production', async () => {
+      const res = await request(app).get('/health');
+      expect(res.status).toBe(200);
+      expect(res.headers['x-powered-by']).toBeUndefined();
+      expect(res.headers['x-content-type-options']).toBe('nosniff');
+      expect(res.headers['x-frame-options']).toBe('DENY');
+      expect(res.headers['referrer-policy']).toBe('strict-origin-when-cross-origin');
+      expect(res.headers['permissions-policy']).toBe(
+        'camera=(), microphone=(), geolocation=(), payment=()',
+      );
+      expect(res.headers['strict-transport-security']).toBeUndefined();
+    });
+
+    it('rejects HTTP origins (including localhost) and accepts HTTPS origins in production CORS_ORIGIN', async () => {
+      process.env['NODE_ENV'] = 'production';
+      process.env['CORS_ORIGIN'] =
+        'http://localhost:3000, http://staging.example.com, https://preview-123.craft-sure-ai.vercel.app';
+      const prodApp = createApp();
+
+      const localhostRes = await request(prodApp)
+        .get('/health')
+        .set('Origin', 'http://localhost:3000');
+      expect(localhostRes.status).toBe(403);
+      expect(localhostRes.body.error.code).toBe('CORS_ORIGIN_DENIED');
+      expect(localhostRes.headers['access-control-allow-origin']).toBeUndefined();
+
+      const httpRes = await request(prodApp)
+        .get('/health')
+        .set('Origin', 'http://staging.example.com');
+      expect(httpRes.status).toBe(403);
+      expect(httpRes.body.error.code).toBe('CORS_ORIGIN_DENIED');
+      expect(httpRes.headers['access-control-allow-origin']).toBeUndefined();
+
+      const httpsGetRes = await request(prodApp)
+        .get('/health')
+        .set('Origin', 'https://preview-123.craft-sure-ai.vercel.app');
+      expect(httpsGetRes.status).toBe(200);
+      expect(httpsGetRes.headers['access-control-allow-origin']).toBe(
+        'https://preview-123.craft-sure-ai.vercel.app',
+      );
+      expect(httpsGetRes.headers['access-control-allow-credentials']).toBe('true');
+
+      const httpsOptionsRes = await request(prodApp)
+        .options('/health')
+        .set('Origin', 'https://preview-123.craft-sure-ai.vercel.app');
+      expect(httpsOptionsRes.status).toBe(204);
+      expect(httpsOptionsRes.headers['access-control-allow-origin']).toBe(
+        'https://preview-123.craft-sure-ai.vercel.app',
+      );
+    });
+
+    it('allows 127.0.0.1:3000 in development', async () => {
+      const getRes = await request(app).get('/health').set('Origin', 'http://127.0.0.1:3000');
+      expect(getRes.status).toBe(200);
+      expect(getRes.headers['access-control-allow-origin']).toBe('http://127.0.0.1:3000');
+      expect(getRes.headers['access-control-allow-credentials']).toBe('true');
+
+      const optionsRes = await request(app)
+        .options('/health')
+        .set('Origin', 'http://127.0.0.1:3000');
+      expect(optionsRes.status).toBe(204);
+      expect(optionsRes.headers['access-control-allow-origin']).toBe('http://127.0.0.1:3000');
+    });
+
+    it('supports multiple configured CORS origins and ignores malformed or non-HTTP(S) entries', async () => {
+      process.env['NODE_ENV'] = 'production';
+      process.env['CORS_ORIGIN'] =
+        'not-a-url, ftp://files.example.com, https://app1.example.com/some/path, https://app2.example.com';
+      const prodApp = createApp();
+
+      const app1Res = await request(prodApp)
+        .get('/health')
+        .set('Origin', 'https://app1.example.com');
+      expect(app1Res.status).toBe(200);
+      expect(app1Res.headers['access-control-allow-origin']).toBe('https://app1.example.com');
+
+      const app2Res = await request(prodApp)
+        .get('/health')
+        .set('Origin', 'https://app2.example.com');
+      expect(app2Res.status).toBe(200);
+      expect(app2Res.headers['access-control-allow-origin']).toBe('https://app2.example.com');
+
+      const ftpRes = await request(prodApp)
+        .get('/health')
+        .set('Origin', 'ftp://files.example.com');
+      expect(ftpRes.status).toBe(403);
+    });
+
+    it('allows requests without an Origin header (GET, POST webhook, OPTIONS)', async () => {
+      const getRes = await request(app).get('/health');
+      expect(getRes.status).toBe(200);
+      expect(getRes.headers['access-control-allow-origin']).toBeUndefined();
+      expect(getRes.headers['vary']).toContain('Origin');
+
+      const postRes = await request(app).post('/api/payments/webhook').send({ event: 'ping' });
+      expect(postRes.status).not.toBe(403);
+      expect(postRes.body?.error?.code).not.toBe('CORS_ORIGIN_DENIED');
+
+      const optionsRes = await request(app).options('/health');
+      expect(optionsRes.status).toBe(204);
+      expect(optionsRes.headers['access-control-allow-origin']).toBeUndefined();
+      expect(optionsRes.headers['vary']).toContain('Origin');
+    });
+
+    it('emits preflight-only headers only on OPTIONS responses and preserves Vary: Origin', async () => {
+      const getRes = await request(app).get('/health').set('Origin', 'http://localhost:3000');
+      expect(getRes.status).toBe(200);
+      expect(getRes.headers['access-control-allow-origin']).toBe('http://localhost:3000');
+      expect(getRes.headers['access-control-allow-credentials']).toBe('true');
+      expect(getRes.headers['access-control-allow-methods']).toBeUndefined();
+      expect(getRes.headers['access-control-allow-headers']).toBeUndefined();
+      expect(getRes.headers['vary']).toContain('Origin');
     });
   });
 
