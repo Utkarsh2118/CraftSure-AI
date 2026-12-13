@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { CheckCircle2, ShieldCheck } from 'lucide-react';
 import { Button, ErrorMessage, Input } from '@/components/ui';
 import { api, ApiClientError } from '@/lib/api/client';
+import styles from './EmailOtpVerifier.module.css';
 
 const EMAIL_ADDRESS_REGEX =
   /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
@@ -190,8 +191,8 @@ export function EmailOtpVerifier(props: EmailOtpVerifierProps) {
   };
 
   return (
-    <div style={{ display: 'grid', gap: '0.85rem' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+    <div className={styles.container}>
+      <div className={styles.actionsRow}>
         <Button
           type="button"
           variant="secondary"
@@ -208,17 +209,7 @@ export function EmailOtpVerifier(props: EmailOtpVerifierProps) {
         </Button>
 
         {activeIsVerified && activeVerifiedEmail && (
-          <span
-            role="status"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.35rem',
-              color: '#166534',
-              fontSize: '0.875rem',
-              fontWeight: 600,
-            }}
-          >
+          <span role="status" className={styles.verifiedBadge}>
             <CheckCircle2 size={16} aria-hidden="true" />
             Email Verified ({activeVerifiedEmail})
           </span>
@@ -226,22 +217,9 @@ export function EmailOtpVerifier(props: EmailOtpVerifierProps) {
       </div>
 
       {activeChallengeId && !activeIsVerified && (
-        <div
-          style={{
-            display: 'grid',
-            gap: '0.75rem',
-            padding: '0.85rem',
-            borderRadius: '8px',
-            border: '1px solid #d1d5db',
-            background: '#f9fafb',
-          }}
-        >
-          <p style={{ margin: 0, fontSize: '0.85rem', color: '#374151' }}>
-            <ShieldCheck
-              size={15}
-              aria-hidden="true"
-              style={{ verticalAlign: 'text-bottom', marginRight: '0.35rem' }}
-            />
+        <div className={styles.otpPanel}>
+          <p className={styles.otpPrompt}>
+            <ShieldCheck size={15} aria-hidden="true" className={styles.shieldIcon} />
             Enter the 6-digit code sent to <strong>{activeMaskedEmail ?? 'your email'}</strong>.
             {expirySecondsLeft !== null && !isExpired && (
               <> Expires in {formatRemainingExpiry(expirySecondsLeft)}.</>

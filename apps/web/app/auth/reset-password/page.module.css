@@ -25,6 +25,7 @@
   border-radius: 22px;
   overflow: hidden;
   box-shadow: 0 20px 60px rgba(44, 41, 32, 0.08);
+  animation: authCardEnter 320ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* BRAND PANEL */
@@ -182,6 +183,11 @@
   left: 14px;
   color: #9c9488;
   pointer-events: none;
+  transition: color 0.2s ease;
+}
+
+.inputWrapper:focus-within .inputIcon {
+  color: #294b35;
 }
 
 .input {
@@ -215,10 +221,17 @@
   align-items: center;
   justify-content: center;
   border-radius: 6px;
+  transition:
+    color 0.2s ease,
+    transform 140ms ease;
 }
 
 .passwordToggle:hover {
   color: #294b35;
+}
+
+.passwordToggle:active:not(:disabled) {
+  transform: scale(0.92);
 }
 
 .submitBtn {
@@ -243,6 +256,10 @@
 .submitBtn:hover:not(:disabled) {
   background: #1f3929;
   transform: translateY(-1px);
+}
+
+.submitBtn:active:not(:disabled) {
+  transform: translateY(0) scale(0.99);
 }
 
 .submitBtn:disabled {
@@ -275,6 +292,7 @@
   font-size: 13px;
   line-height: 1.5;
   margin-bottom: 16px;
+  animation: authNoticeEnter 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* SUCCESS BOX */
@@ -284,6 +302,62 @@
   align-items: center;
   text-align: center;
   padding: 24px 12px;
+  animation: authSuccessEnter 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes authCardEnter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes authNoticeEnter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes authSuccessEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card,
+  .errorMessage,
+  .successBox,
+  .spinnerIcon {
+    animation: none;
+  }
+
+  .input,
+  .inputIcon,
+  .passwordToggle,
+  .submitBtn {
+    transition: none;
+  }
+
+  .submitBtn:hover:not(:disabled),
+  .submitBtn:active:not(:disabled),
+  .passwordToggle:active:not(:disabled) {
+    transform: none;
+  }
 }
 
 .successIcon {
