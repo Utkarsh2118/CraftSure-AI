@@ -5,7 +5,7 @@ import { db } from '../../database';
 import * as supabaseLib from '../../lib/supabase';
 import { paymentsService } from '../payments/payments.service';
 import { otpService } from '../otp';
-import { ordersMap } from './orders.router';
+import { ordersMap, orderCreationRateLimit } from './orders.router';
 
 describe('Orders API routes with PostgreSQL Persistence & Security', () => {
   const app = createApp();
@@ -13,6 +13,7 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
 
   beforeEach(() => {
     process.env['NODE_ENV'] = 'test';
+    orderCreationRateLimit.reset();
     vi.restoreAllMocks();
     ordersMap.clear();
 
@@ -559,5 +560,61 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
       expect(roleRes.status).toBe(403);
       expect(roleRes.body.error.code).toBe('FORBIDDEN');
     }
+  });
+
+  it('enforces per-user rate limit (20 req / 5 min) on POST /api/orders', async () => {
+    orderCreationRateLimit.reset();
+
+    for (let i = 1; i <= 20; i += 1) {
+      const res = await request(app)
+        .post('/api/orders')
+        .set('Authorization', 'Bearer demo-buyer')
+        .send({});
+      expect(res.status).toBe(400);
+      expect(res.headers['ratelimit-limit']).toBe('20');
+      expect(res.headers['ratelimit-remaining']).toBe(String(20 - i));
+    }
+
+    const blocked = await request(app)
+      .post('/api/orders')
+      .set('Authorization', 'Bearer demo-buyer')
+      .send({});
+    expect(blocked.status).toBe(429);
+    expect(blocked.body.error.code).toBe('RATE_LIMIT_EXCEEDED');
+    expect(Number(blocked.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+
+    vi.spyOn(supabaseLib, 'verifySupabaseToken').mockResolvedValueOnce({
+      user: {
+        id: 'user-buyer-02',
+        email: 'buyer2@example.in',
+        email_confirmed_at: '2026-01-01T00:00:00.000Z',
+        user_metadata: { full_name: 'Buyer Two' },
+      } as unknown as NonNullable<Awaited<ReturnType<typeof supabaseLib.verifySupabaseToken>>['user']>,
+      error: null,
+    });
+    vi.spyOn(db, 'select').mockReturnValueOnce({
+      from: vi.fn().mockReturnValue({
+        where: vi.fn().mockResolvedValue([
+          {
+            id: 'user-buyer-02',
+            email: 'buyer2@example.in',
+            emailVerified: true,
+            emailVerifiedAt: new Date('2026-01-01T00:00:00.000Z'),
+            role: 'buyer',
+            displayName: 'Buyer Two',
+            phone: null,
+            phoneVerified: false,
+            phoneVerifiedAt: null,
+          },
+        ]),
+      }),
+    } as unknown as ReturnType<typeof db.select>);
+
+    const buyer2Res = await request(app)
+      .post('/api/orders')
+      .set('Authorization', 'Bearer second-buyer-jwt')
+      .send({});
+    expect(buyer2Res.status).toBe(400);
+    expect(buyer2Res.headers['ratelimit-remaining']).toBe('19');
   });
 });

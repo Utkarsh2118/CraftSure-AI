@@ -6,6 +6,7 @@ import type { ApiResponse, Order, OrderLineItem, OrderStatus } from '@craftsure/
 import { db, ordersTable, orderItemsTable, usersTable } from '../../database';
 import { requireAuth } from '../../middleware/authenticate';
 import { requireExactRole } from '../../middleware/requireRole';
+import { createUserRateLimiter } from '../../middleware/rateLimit';
 import { normalizeContactPhone, OtpError, otpService } from '../otp';
 import { paymentsService, PaymentError } from '../payments/payments.service';
 
@@ -154,12 +155,18 @@ ordersRouter.post('/checkout-otp/verify', requireAuth, requireExactRole('buyer')
   }
 });
 
+export const orderCreationRateLimit = createUserRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  maxRequests: 20,
+  message: 'Too many order creation attempts. Please wait a few minutes before trying again.',
+});
+
 /**
  * POST /api/orders
  * Creates an immutable order in the ledger with integer paise snapshot pricing.
  * Persists to PostgreSQL via Drizzle ORM transactions with fallback resilience.
  */
-ordersRouter.post('/', requireAuth, requireExactRole('buyer'), async (req: Request, res: Response) => {
+ordersRouter.post('/', requireAuth, requireExactRole('buyer'), orderCreationRateLimit, async (req: Request, res: Response) => {
   const parseResult = createOrderSchema.safeParse(req.body);
   if (!parseResult.success) {
     const errorBody: ApiResponse<never> = {

@@ -4,6 +4,7 @@ import { createApp } from '../../app';
 import { db } from '../../database';
 import { paymentsService, PaymentError } from '../payments/payments.service';
 import * as supabaseLib from '../../lib/supabase';
+import { productImageUploadRateLimit } from './products.router';
 
 const sampleProductUuid = '10000000-0000-4000-8000-000000000001';
 const sampleDbRow = {
@@ -730,5 +731,62 @@ describe('Secure Product Image Uploads (B3)', () => {
     expect(res.body.data.isVerifiedArtisan).toBe(false);
     expect(res.body.data.isGiCertified).toBe(false);
     expect(res.body.data.certificate).toBeNull();
+  });
+
+  it('enforces per-user rate limit (30 req / 10 min) on POST /api/products/:id/images', async () => {
+    productImageUploadRateLimit.reset();
+
+    for (let i = 1; i <= 30; i += 1) {
+      const res = await request(app)
+        .post(`/api/products/${sampleProductUuid}/images`)
+        .set('Authorization', 'Bearer demo-artisan')
+        .send({});
+      expect(res.status).toBe(400);
+      expect(res.headers['ratelimit-limit']).toBe('30');
+      expect(res.headers['ratelimit-remaining']).toBe(String(30 - i));
+    }
+
+    const blocked = await request(app)
+      .post(`/api/products/${sampleProductUuid}/images`)
+      .set('Authorization', 'Bearer demo-artisan')
+      .send({});
+    expect(blocked.status).toBe(429);
+    expect(blocked.body.error.code).toBe('RATE_LIMIT_EXCEEDED');
+    expect(Number(blocked.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+
+    vi.spyOn(supabaseLib, 'verifySupabaseToken').mockResolvedValueOnce({
+      user: {
+        id: 'user-artisan-02',
+        email: 'artisan2@craftsure.ai',
+        email_confirmed_at: '2026-01-01T00:00:00.000Z',
+        user_metadata: { full_name: 'Artisan Two' },
+      } as unknown as NonNullable<Awaited<ReturnType<typeof supabaseLib.verifySupabaseToken>>['user']>,
+      error: null,
+    });
+    vi.spyOn(db, 'select').mockReturnValueOnce({
+      from: vi.fn().mockReturnValue({
+        where: vi.fn().mockResolvedValue([
+          {
+            id: 'user-artisan-02',
+            email: 'artisan2@craftsure.ai',
+            emailVerified: true,
+            emailVerifiedAt: new Date('2026-01-01T00:00:00.000Z'),
+            role: 'artisan',
+            displayName: 'Artisan Two',
+            phone: null,
+            phoneVerified: false,
+            phoneVerifiedAt: null,
+          },
+        ]),
+      }),
+    } as unknown as ReturnType<typeof db.select>);
+
+    const artisan2Res = await request(app)
+      .post(`/api/products/${sampleProductUuid}/images`)
+      .set('Authorization', 'Bearer second-artisan-jwt')
+      .send({});
+    expect(artisan2Res.status).toBe(400);
+    expect(artisan2Res.headers['ratelimit-remaining']).toBe('29');
+    productImageUploadRateLimit.reset();
   });
 });

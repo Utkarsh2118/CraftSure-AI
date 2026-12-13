@@ -6,6 +6,7 @@ import { paymentsService, PaymentError } from './payments.service';
 import { OtpError } from '../otp';
 import { requireAuth } from '../../middleware/authenticate';
 import { requireExactRole } from '../../middleware/requireRole';
+import { createUserRateLimiter } from '../../middleware/rateLimit';
 
 export const paymentsRouter: Router = Router();
 
@@ -41,11 +42,23 @@ const verifyPaymentSchema = z.object({
   razorpaySignature: z.string().min(1),
 });
 
+export const paymentOrderCreationRateLimit = createUserRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  maxRequests: 20,
+  message: 'Too many payment initiation attempts. Please wait a few minutes before trying again.',
+});
+
+export const paymentVerifyRateLimit = createUserRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  maxRequests: 20,
+  message: 'Too many payment verification attempts. Please wait a few minutes before trying again.',
+});
+
 /**
  * POST /api/payments/create-order
  * Creates an authoritative Razorpay order with server-calculated price verification.
  */
-paymentsRouter.post('/create-order', requireAuth, requireExactRole('buyer'), async (req: Request, res: Response) => {
+paymentsRouter.post('/create-order', requireAuth, requireExactRole('buyer'), paymentOrderCreationRateLimit, async (req: Request, res: Response) => {
   const parseResult = createPaymentOrderSchema.safeParse(req.body);
   if (!parseResult.success) {
     const errorBody: ApiResponse<never> = {
@@ -98,7 +111,7 @@ paymentsRouter.post('/create-order', requireAuth, requireExactRole('buyer'), asy
  * POST /api/payments/verify
  * Cryptographically verifies Razorpay payment signature and transitions order status to confirmed.
  */
-paymentsRouter.post('/verify', requireAuth, requireExactRole('buyer'), async (req: Request, res: Response) => {
+paymentsRouter.post('/verify', requireAuth, requireExactRole('buyer'), paymentVerifyRateLimit, async (req: Request, res: Response) => {
   const parseResult = verifyPaymentSchema.safeParse(req.body);
   if (!parseResult.success) {
     const errorBody: ApiResponse<never> = {

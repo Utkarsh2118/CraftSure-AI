@@ -23,6 +23,7 @@ import type {
 } from '@craftsure/shared-types';
 import { requireAuth } from '../../middleware/authenticate';
 import { requireRole } from '../../middleware/requireRole';
+import { createUserRateLimiter } from '../../middleware/rateLimit';
 import { supabaseStorageClient, PRODUCT_IMAGES_BUCKET } from '../../lib/supabase';
 import {
   db,
@@ -1196,6 +1197,12 @@ productsRouter.get('/:id/images', async (req: Request, res: Response) => {
   }
 });
 
+export const productImageUploadRateLimit = createUserRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  maxRequests: 30,
+  message: 'Too many product image upload attempts. Please wait a few minutes before trying again.',
+});
+
 /**
  * POST /api/products/:id/images
  * Uploads or replaces a validated product image in Supabase Storage and stores metadata in product_images.
@@ -1205,6 +1212,7 @@ productsRouter.post(
   '/:id/images',
   requireAuth,
   requireRole('artisan'),
+  productImageUploadRateLimit,
   async (req: Request, res: Response) => {
     const authUser = req.user;
     if (!authUser) {

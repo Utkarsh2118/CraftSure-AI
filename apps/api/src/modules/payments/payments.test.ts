@@ -4,7 +4,8 @@ import crypto from 'crypto';
 import { createApp } from '../../app';
 import { db } from '../../database';
 import * as supabaseLib from '../../lib/supabase';
-import { ordersMap } from '../orders/orders.router';
+import { ordersMap, orderCreationRateLimit } from '../orders/orders.router';
+import { paymentOrderCreationRateLimit, paymentVerifyRateLimit } from './payments.router';
 import { otpService } from '../otp';
 import { razorpayClient } from './payments.service';
 import { env } from '../../config/env';
@@ -13,6 +14,8 @@ describe('Payments API Routes (/api/payments)', () => {
   const app = createApp();
 
   beforeEach(() => {
+    paymentOrderCreationRateLimit.reset();
+    paymentVerifyRateLimit.reset();
     vi.restoreAllMocks();
     ordersMap.clear();
 
@@ -858,6 +861,131 @@ describe('Payments API Routes (/api/payments)', () => {
         expect(roleVerify.status).toBe(403);
         expect(roleVerify.body.error.code).toBe('FORBIDDEN');
       }
+    });
+
+    it('enforces per-user rate limits (20 req / 5 min) on /create-order and /verify while keeping /webhook exempt', async () => {
+      paymentOrderCreationRateLimit.reset();
+      paymentVerifyRateLimit.reset();
+
+      for (let i = 1; i <= 20; i += 1) {
+        const createRes = await request(app)
+          .post('/api/payments/create-order')
+          .set('Authorization', 'Bearer demo-buyer')
+          .send({});
+        expect(createRes.status).toBe(400);
+        expect(createRes.headers['ratelimit-limit']).toBe('20');
+
+        const verifyRes = await request(app)
+          .post('/api/payments/verify')
+          .set('Authorization', 'Bearer demo-buyer')
+          .send({});
+        expect(verifyRes.status).toBe(400);
+        expect(verifyRes.headers['ratelimit-limit']).toBe('20');
+      }
+
+      const blockedCreate = await request(app)
+        .post('/api/payments/create-order')
+        .set('Authorization', 'Bearer demo-buyer')
+        .send({});
+      expect(blockedCreate.status).toBe(429);
+      expect(blockedCreate.body.error.code).toBe('RATE_LIMIT_EXCEEDED');
+      expect(Number(blockedCreate.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+
+      const blockedVerify = await request(app)
+        .post('/api/payments/verify')
+        .set('Authorization', 'Bearer demo-buyer')
+        .send({});
+      expect(blockedVerify.status).toBe(429);
+      expect(blockedVerify.body.error.code).toBe('RATE_LIMIT_EXCEEDED');
+      expect(Number(blockedVerify.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+
+      for (let i = 0; i < 25; i += 1) {
+        const webhookRes = await request(app).post('/api/payments/webhook').send({ event: 'ping' });
+        expect(webhookRes.status).not.toBe(429);
+        expect(webhookRes.headers['ratelimit-limit']).toBeUndefined();
+      }
+    });
+
+    it('isolates order-creation, payment-creation, and payment-verification quotas and isolates separate buyers', async () => {
+      orderCreationRateLimit.reset();
+      paymentOrderCreationRateLimit.reset();
+      paymentVerifyRateLimit.reset();
+
+      for (let i = 0; i < 20; i += 1) {
+        const orderRes = await request(app)
+          .post('/api/orders')
+          .set('Authorization', 'Bearer demo-buyer')
+          .send({});
+        expect(orderRes.status).toBe(400);
+      }
+
+      const orderBlocked = await request(app)
+        .post('/api/orders')
+        .set('Authorization', 'Bearer demo-buyer')
+        .send({});
+      expect(orderBlocked.status).toBe(429);
+
+      // Exhausting POST /api/orders must not consume /create-order or /verify quotas for demo-buyer
+      const createRes = await request(app)
+        .post('/api/payments/create-order')
+        .set('Authorization', 'Bearer demo-buyer')
+        .send({});
+      expect(createRes.status).toBe(400);
+      expect(createRes.headers['ratelimit-remaining']).toBe('19');
+
+      const verifyRes = await request(app)
+        .post('/api/payments/verify')
+        .set('Authorization', 'Bearer demo-buyer')
+        .send({});
+      expect(verifyRes.status).toBe(400);
+      expect(verifyRes.headers['ratelimit-remaining']).toBe('19');
+
+      // Exhaust /create-order for demo-buyer and verify a second buyer is unaffected
+      for (let i = 1; i < 20; i += 1) {
+        await request(app)
+          .post('/api/payments/create-order')
+          .set('Authorization', 'Bearer demo-buyer')
+          .send({});
+      }
+      const buyer1Blocked = await request(app)
+        .post('/api/payments/create-order')
+        .set('Authorization', 'Bearer demo-buyer')
+        .send({});
+      expect(buyer1Blocked.status).toBe(429);
+
+      vi.spyOn(supabaseLib, 'verifySupabaseToken').mockResolvedValueOnce({
+        user: {
+          id: 'user-buyer-02',
+          email: 'buyer2@example.in',
+          email_confirmed_at: '2026-01-01T00:00:00.000Z',
+          user_metadata: { full_name: 'Buyer Two' },
+        } as unknown as NonNullable<Awaited<ReturnType<typeof supabaseLib.verifySupabaseToken>>['user']>,
+        error: null,
+      });
+      vi.spyOn(db, 'select').mockReturnValueOnce({
+        from: vi.fn().mockReturnValue({
+          where: vi.fn().mockResolvedValue([
+            {
+              id: 'user-buyer-02',
+              email: 'buyer2@example.in',
+              emailVerified: true,
+              emailVerifiedAt: new Date('2026-01-01T00:00:00.000Z'),
+              role: 'buyer',
+              displayName: 'Buyer Two',
+              phone: null,
+              phoneVerified: false,
+              phoneVerifiedAt: null,
+            },
+          ]),
+        }),
+      } as unknown as ReturnType<typeof db.select>);
+
+      const buyer2Res = await request(app)
+        .post('/api/payments/create-order')
+        .set('Authorization', 'Bearer second-buyer-jwt')
+        .send({});
+      expect(buyer2Res.status).toBe(400);
+      expect(buyer2Res.headers['ratelimit-remaining']).toBe('19');
     });
   });
 });
