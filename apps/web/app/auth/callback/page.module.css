@@ -20,6 +20,7 @@
   padding: 48px 36px;
   text-align: center;
   box-shadow: 0 15px 45px rgba(44, 41, 32, 0.08);
+  animation: callbackCardEnter 320ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .loadingContent,
@@ -27,6 +28,10 @@
   display: flex;
   flex-direction: column;
   align-items: center;
+}
+
+.errorContent {
+  animation: callbackErrorEnter 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .spinnerWrapper {
@@ -129,4 +134,48 @@
 .retryBtn:hover {
   background: #1f3929;
   transform: translateY(-1px);
+}
+
+.retryBtn:active {
+  transform: translateY(0) scale(0.99);
+}
+
+@keyframes callbackCardEnter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes callbackErrorEnter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card,
+  .errorContent,
+  .spinner,
+  .sparkleIcon {
+    animation: none;
+  }
+
+  .retryBtn {
+    transition: none;
+  }
+
+  .retryBtn:hover,
+  .retryBtn:active {
+    transform: none;
+  }
 }

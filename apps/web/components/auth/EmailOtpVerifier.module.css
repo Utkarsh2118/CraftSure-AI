@@ -1,0 +1,71 @@
+.container {
+  display: grid;
+  gap: 0.85rem;
+}
+
+.actionsRow {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.verifiedBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: #166534;
+  font-size: 0.875rem;
+  font-weight: 600;
+  animation: otpVerifiedEnter 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.otpPanel {
+  display: grid;
+  gap: 0.75rem;
+  padding: 0.85rem;
+  border-radius: 8px;
+  border: 1px solid #d1d5db;
+  background: #f9fafb;
+  animation: otpReveal 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.otpPrompt {
+  margin: 0;
+  font-size: 0.85rem;
+  color: #374151;
+}
+
+.shieldIcon {
+  vertical-align: text-bottom;
+  margin-right: 0.35rem;
+}
+
+@keyframes otpReveal {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes otpVerifiedEnter {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .otpPanel,
+  .verifiedBadge {
+    animation: none;
+  }
+}

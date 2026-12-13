@@ -30,7 +30,7 @@
 }
 
 .googleBtn:active:not(:disabled) {
-  transform: translateY(0);
+  transform: translateY(0) scale(0.99);
 }
 
 .googleBtn:disabled {
@@ -58,5 +58,20 @@
 @keyframes spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .googleBtn {
+    transition: none;
+  }
+
+  .googleBtn:hover:not(:disabled),
+  .googleBtn:active:not(:disabled) {
+    transform: none;
+  }
+
+  .spinner {
+    animation: none;
   }
 }
