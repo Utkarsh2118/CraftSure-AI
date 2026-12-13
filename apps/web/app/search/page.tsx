@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef, type ChangeEvent, type DragEvent } from 'react';
+import { useState, useRef, type ChangeEvent, type CSSProperties, type DragEvent } from 'react';
 import Link from 'next/link';
 import {
   Sparkles,
@@ -253,6 +253,15 @@ export default function VisualSearchPage() {
                       alt={selectedFileName ?? 'Uploaded craft preview'}
                       className={styles.previewImage}
                     />
+                    {isSearching && (
+                      <div
+                        className={styles.scanOverlay}
+                        data-testid="visual-search-scan-overlay"
+                        aria-hidden="true"
+                      >
+                        <div className={styles.scanBeam} />
+                      </div>
+                    )}
                   </div>
 
                   {lastPayload && (
@@ -381,6 +390,12 @@ export default function VisualSearchPage() {
                           strokeWidth="6"
                           strokeDasharray={RING_CIRCUMFERENCE}
                           strokeDashoffset={strokeDashoffset}
+                          style={
+                            {
+                              '--ring-circumference': RING_CIRCUMFERENCE,
+                              '--ring-target-offset': strokeDashoffset,
+                            } as CSSProperties
+                          }
                         />
                       </svg>
                       <div className={styles.ringCenter}>
