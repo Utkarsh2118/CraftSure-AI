@@ -179,6 +179,16 @@
   transform: translateY(-1px);
 }
 
+.addToCartBtn:active {
+  transform: scale(0.97);
+}
+
+.addToCartBtnAdded,
+.addToCartBtnAdded:hover {
+  background: var(--color-success, #2d6a4f);
+  color: #fff;
+}
+
 /* EMPTY STATE */
 .emptyBox {
   max-width: 620px;

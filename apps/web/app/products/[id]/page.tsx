@@ -142,7 +142,11 @@ export default function ProductDetailPage() {
             <span>{product.title}</span>
           </nav>
 
-          <div className={styles.productLayout}>
+          <div
+            className={styles.productLayout}
+            data-product-detail="true"
+            data-product-id={product.id}
+          >
             {/* Gallery */}
             <div className={styles.gallery}>
               <div className={styles.mainImageWrapper}>
@@ -151,6 +155,7 @@ export default function ProductDetailPage() {
                     src={primaryImage.url}
                     alt={primaryImage.altText}
                     className={styles.mainImage}
+                    data-product-thumbnail="true"
                   />
                 )}
               </div>

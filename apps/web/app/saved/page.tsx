@@ -1,10 +1,11 @@
 'use client';
 
 import Link from 'next/link';
-import { Heart, ShoppingBag, ArrowRight, Trash2 } from 'lucide-react';
+import { Heart, ShoppingBag, ArrowRight, Trash2, Check } from 'lucide-react';
 import { Header } from '@/components/layout/Header/Header';
 import { useCartStore } from '@/lib/store/cart';
 import { useBuyerCartGuard } from '@/lib/auth/useBuyerCartGuard';
+import { useAddToCartFeedback } from '@/lib/cart/useAddToCartFeedback';
 import { PRODUCTS } from '@/lib/data/catalogue';
 import { formatPaise } from '@/lib/utils/currency';
 import styles from './page.module.css';
@@ -13,6 +14,7 @@ export default function SavedItemsPage() {
   const wishlistIds = useCartStore((state) => state.wishlistIds);
   const toggleWishlist = useCartStore((state) => state.toggleWishlist);
   const { attemptAddToCart, cartNotice } = useBuyerCartGuard();
+  const { executeAddWithFeedback, isProductAdded } = useAddToCartFeedback();
 
   const savedProducts = PRODUCTS.filter((p) => wishlistIds.includes(p.id));
 
@@ -57,13 +59,21 @@ export default function SavedItemsPage() {
             </div>
           ) : (
             <div className={styles.grid}>
-              {savedProducts.map((product) => (
-                <div key={product.id} className={styles.card}>
+              {savedProducts.map((product) => {
+                const isAdded = isProductAdded(product.id);
+                return (
+                <div
+                  key={product.id}
+                  className={styles.card}
+                  data-product-card="true"
+                  data-product-id={product.id}
+                >
                   <div className={styles.imageWrapper}>
                     <img
                       src={product.images[0]?.url}
                       alt={product.images[0]?.altText ?? product.title}
                       className={styles.image}
+                      data-product-thumbnail="true"
                     />
                     <button
                       type="button"
@@ -83,17 +93,33 @@ export default function SavedItemsPage() {
                       <span className={styles.price}>{formatPaise(product.priceInPaise)}</span>
                       <button
                         type="button"
-                        className={styles.addToCartBtn}
-                        onClick={() => attemptAddToCart(product, 1)}
+                        className={`${styles.addToCartBtn} ${isAdded ? styles.addToCartBtnAdded : ''}`}
+                        onClick={(e) =>
+                          executeAddWithFeedback(
+                            product.id,
+                            () => attemptAddToCart(product, 1),
+                            e.currentTarget,
+                          )
+                        }
                         aria-label={`Add ${product.title} to cart`}
                       >
-                        <ShoppingBag size={16} />
-                        Add to Cart
+                        {isAdded ? (
+                          <>
+                            <Check size={16} aria-hidden="true" />
+                            Added!
+                          </>
+                        ) : (
+                          <>
+                            <ShoppingBag size={16} aria-hidden="true" />
+                            Add to Cart
+                          </>
+                        )}
                       </button>
                     </div>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

@@ -1,13 +1,27 @@
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
 import { Header } from './Header';
 import * as AuthContextModule from '@/lib/auth/AuthContext';
+import { useCartStore } from '@/lib/store/cart';
+import { prepareCartFlight } from '@/lib/cart/flyingCartAnimation';
+import { PRODUCTS } from '@/lib/data/catalogue';
 import type { ArtisanProfile } from '@craftsure/shared-types';
 
 describe('Header component', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    act(() => {
+      useCartStore.getState().syncBuyerSession('buyer-1', 'buyer');
+      useCartStore.setState({ items: [] });
+    });
+  });
+
+  afterEach(() => {
+    act(() => {
+      useCartStore.getState().syncBuyerSession(null, null);
+      useCartStore.setState({ items: [] });
+    });
   });
 
   const expectAllNavigationLinks = () => {
@@ -47,7 +61,10 @@ describe('Header component', () => {
 
     expect(screen.getByLabelText('Search products')).toBeInTheDocument();
     expect(screen.getByLabelText('Saved items')).toBeInTheDocument();
-    expect(screen.getByLabelText('Shopping cart')).toBeInTheDocument();
+    const cartLink = screen.getByLabelText('Shopping cart');
+    expect(cartLink).toBeInTheDocument();
+    expect(cartLink).toHaveAttribute('data-cart-target', 'header-cart');
+    expect(screen.queryByTestId('cart-badge')).not.toBeInTheDocument();
 
     expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute(
       'href',
@@ -118,6 +135,61 @@ describe('Header component', () => {
 
       unmount();
     }
+  });
+
+  it('displays total cart quantity, caps at 99+, and bounces only on increase', () => {
+    render(<Header />);
+
+    act(() => {
+      useCartStore.getState().addItem(PRODUCTS[0]!, 2);
+      useCartStore.getState().addItem(PRODUCTS[1]!, 3);
+    });
+
+    const badge = screen.getByTestId('cart-badge');
+    expect(badge).toHaveTextContent('5');
+    expect(badge.className).toMatch(/cartBadgeBounce/);
+
+    // Decreasing quantity must not bounce
+    act(() => {
+      useCartStore.getState().updateQuantity(PRODUCTS[1]!.id, 1);
+    });
+    expect(screen.getByTestId('cart-badge')).toHaveTextContent('3');
+    expect(screen.getByTestId('cart-badge').className).not.toMatch(/cartBadgeBounce/);
+
+    // Exceeding 99 displays 99+ and bounces on increase
+    act(() => {
+      useCartStore.getState().addItem(PRODUCTS[0]!, 97);
+    });
+    expect(screen.getByTestId('cart-badge')).toHaveTextContent('99+');
+    expect(screen.getByTestId('cart-badge').className).toMatch(/cartBadgeBounce/);
+
+    // Clearing cart hides badge
+    act(() => {
+      useCartStore.getState().clearCart();
+    });
+    expect(screen.queryByTestId('cart-badge')).not.toBeInTheDocument();
+  });
+
+  it('holds badge update while a prepared flight is active and syncs on completion', () => {
+    render(<Header />);
+
+    let flight!: ReturnType<typeof prepareCartFlight>;
+    act(() => {
+      flight = prepareCartFlight();
+      useCartStore.getState().addItem(PRODUCTS[0]!, 2);
+    });
+
+    // Store updated immediately, but Header holds badge until flight completes
+    expect(useCartStore.getState().totalItems()).toBe(2);
+    expect(screen.queryByTestId('cart-badge')).not.toBeInTheDocument();
+
+    act(() => {
+      flight.complete();
+    });
+
+    const badge = screen.getByTestId('cart-badge');
+    expect(badge).toHaveTextContent('2');
+    expect(badge.className).toMatch(/cartBadgeBounce/);
   });
 });
 

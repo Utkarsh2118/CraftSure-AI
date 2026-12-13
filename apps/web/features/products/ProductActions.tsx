@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { ShoppingBag, Heart, Check } from 'lucide-react';
 import { useCartStore } from '@/lib/store/cart';
 import { useBuyerCartGuard } from '@/lib/auth/useBuyerCartGuard';
+import { useAddToCartFeedback } from '@/lib/cart/useAddToCartFeedback';
 import type { Product } from '@craftsure/shared-types';
 import styles from './ProductActions.module.css';
 
@@ -13,18 +14,15 @@ export interface ProductActionsProps {
 
 export function ProductActions({ product }: ProductActionsProps) {
   const [quantity, setQuantity] = useState(1);
-  const [isAdded, setIsAdded] = useState(false);
 
   const toggleWishlist = useCartStore((state) => state.toggleWishlist);
   const isWishlisted = useCartStore((state) => state.isWishlisted(product.id));
   const { attemptAddToCart, cartNotice } = useBuyerCartGuard();
+  const { executeAddWithFeedback, isProductAdded } = useAddToCartFeedback();
+  const isAdded = isProductAdded(product.id);
 
-  const handleAddToCart = () => {
-    if (!attemptAddToCart(product, quantity)) {
-      return;
-    }
-    setIsAdded(true);
-    setTimeout(() => setIsAdded(false), 2000);
+  const handleAddToCart = (buttonElement: HTMLElement | null) => {
+    executeAddWithFeedback(product.id, () => attemptAddToCart(product, quantity), buttonElement);
   };
 
   return (
@@ -54,14 +52,14 @@ export function ProductActions({ product }: ProductActionsProps) {
 
       <button
         type="button"
-        className={styles.addToCartBtn}
-        onClick={handleAddToCart}
+        className={`${styles.addToCartBtn} ${isAdded ? styles.addToCartBtnAdded : ''}`}
+        onClick={(e) => handleAddToCart(e.currentTarget)}
         aria-label={`Add ${quantity} of ${product.title} to cart`}
       >
         {isAdded ? (
           <>
             <Check size={18} aria-hidden="true" />
-            Added to Cart!
+            Added!
           </>
         ) : (
           <>
