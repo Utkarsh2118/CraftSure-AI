@@ -89,7 +89,7 @@ describe('ProductActions (apps/web/features/products/ProductActions)', () => {
     expect(items).toHaveLength(1);
     expect(items[0]?.product.id).toBe(sampleProduct.id);
     expect(items[0]?.quantity).toBe(2);
-    expect(addButton).toHaveTextContent(/added to cart!/i);
+    expect(addButton).toHaveTextContent(/added!/i);
   });
 
   it('redirects guest users to sign-in and adds nothing on click', async () => {

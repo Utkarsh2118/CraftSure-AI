@@ -1,14 +1,83 @@
 
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Search, Heart, ShoppingBag, Menu, X } from 'lucide-react';
 import { useAuth } from '@/lib/auth/AuthContext';
+import { useCartStore } from '@/lib/store/cart';
+import {
+  getActiveCartFlightCount,
+  subscribeToCartFlights,
+} from '@/lib/cart/flyingCartAnimation';
 import styles from './Header.module.css';
+
+const BADGE_BOUNCE_DURATION_MS = 450;
+
+function getStoreCartTotal(): number {
+  return useCartStore
+    .getState()
+    .items.reduce((sum, item) => sum + item.quantity, 0);
+}
 
 export function Header() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [badgeState, setBadgeState] = useState<{ total: number; bouncing: boolean }>(() => ({
+    total: getStoreCartTotal(),
+    bouncing: false,
+  }));
+  const displayedTotalRef = useRef(badgeState.total);
+  const bounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const clearBounceTimer = () => {
+      if (bounceTimerRef.current) {
+        clearTimeout(bounceTimerRef.current);
+        bounceTimerRef.current = null;
+      }
+    };
+
+    const syncBadge = () => {
+      const storeTotal = getStoreCartTotal();
+      const activeFlights = getActiveCartFlightCount();
+      const prevTotal = displayedTotalRef.current;
+
+      if (activeFlights > 0 && storeTotal >= prevTotal) {
+        return;
+      }
+      if (storeTotal === prevTotal) {
+        return;
+      }
+
+      const increased = storeTotal > prevTotal;
+      displayedTotalRef.current = storeTotal;
+      clearBounceTimer();
+
+      if (increased) {
+        bounceTimerRef.current = setTimeout(() => {
+          bounceTimerRef.current = null;
+          setBadgeState((curr) => (curr.bouncing ? { ...curr, bouncing: false } : curr));
+        }, BADGE_BOUNCE_DURATION_MS);
+      }
+
+      setBadgeState({ total: storeTotal, bouncing: increased });
+    };
+
+    const unsubCart = useCartStore.subscribe(syncBadge);
+    const unsubFlights = subscribeToCartFlights(syncBadge);
+    syncBadge();
+
+    return () => {
+      unsubCart();
+      unsubFlights();
+      clearBounceTimer();
+    };
+  }, []);
+
+  const displayedTotal = badgeState.total;
+  const isBouncing = badgeState.bouncing;
+  const badgeText = displayedTotal > 99 ? '99+' : String(displayedTotal);
 
   const { user, profile, signOut } = useAuth();
 
@@ -93,8 +162,18 @@ export function Header() {
             href="/cart"
             className={styles.iconButton}
             aria-label="Shopping cart"
+            data-cart-target="header-cart"
           >
             <ShoppingBag size={20} aria-hidden="true" />
+            {displayedTotal > 0 && (
+              <span
+                className={`${styles.cartBadge} ${isBouncing ? styles.cartBadgeBounce : ''}`}
+                data-testid="cart-badge"
+                aria-label={`${displayedTotal} items in cart`}
+              >
+                {badgeText}
+              </span>
+            )}
           </Link>
 
           {/* Admin Console - Visible to Everyone */}

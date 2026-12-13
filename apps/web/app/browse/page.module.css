@@ -368,6 +368,13 @@
   transform: scale(0.97);
 }
 
+.addToCartBtnAdded,
+.addToCartBtnAdded:hover {
+  background: var(--color-success, #2d6a4f);
+  border-color: var(--color-success, #2d6a4f);
+  color: #fff;
+}
+
 /* =========================================
    TABLET RESPONSIVE
 ========================================= */

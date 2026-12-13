@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/Badge/Badge';
 import { api } from '@/lib/api/client';
 import { formatPaise } from '@/lib/utils/currency';
 import { useBuyerCartGuard } from '@/lib/auth/useBuyerCartGuard';
+import { useAddToCartFeedback } from '@/lib/cart/useAddToCartFeedback';
 import type { CraftCategory, District, Product } from '@craftsure/shared-types';
 import styles from './page.module.css';
 
@@ -33,7 +34,6 @@ function BrowseContent() {
   const [giOnly, setGiOnly] = useState(false);
   const [sortOption, setSortOption] = useState('latest');
   const [searchQuery, setSearchQuery] = useState('');
-  const [addedId, setAddedId] = useState<string | null>(null);
 
   const [districts, setDistricts] = useState<District[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -41,6 +41,7 @@ function BrowseContent() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const { attemptAddToCart, cartNotice, clearCartNotice } = useBuyerCartGuard();
+  const { executeAddWithFeedback, isProductAdded } = useAddToCartFeedback();
 
   const loadDistricts = useCallback(async () => {
     try {
@@ -120,14 +121,8 @@ function BrowseContent() {
     };
   }, [selectedDistrict, selectedCategory, initialCraft, searchQuery, giOnly, sortOption]);
 
-  const handleAddToCart = (product: Product) => {
-    if (!attemptAddToCart(product, 1)) {
-      return;
-    }
-    setAddedId(product.id);
-    setTimeout(() => {
-      setAddedId(null);
-    }, 1500);
+  const handleAddToCart = (product: Product, buttonElement: HTMLElement | null) => {
+    executeAddWithFeedback(product.id, () => attemptAddToCart(product, 1), buttonElement);
   };
 
   const resetFilters = () => {
@@ -318,14 +313,22 @@ function BrowseContent() {
             </div>
           ) : (
             <div className={styles.grid}>
-              {products.map((product) => (
-                <article key={product.id} className={styles.card}>
+              {products.map((product) => {
+                const isAdded = isProductAdded(product.id);
+                return (
+                <article
+                  key={product.id}
+                  className={styles.card}
+                  data-product-card="true"
+                  data-product-id={product.id}
+                >
                   <div className={styles.imageWrapper}>
                     {product.images[0]?.url ? (
                       <img
                         src={product.images[0].url}
                         alt={product.images[0].altText}
                         className={styles.cardImage}
+                        data-product-thumbnail="true"
                         loading="lazy"
                       />
                     ) : null}
@@ -348,13 +351,13 @@ function BrowseContent() {
                       <span className={styles.price}>{formatPaise(product.priceInPaise)}</span>
                       <button
                         type="button"
-                        className={styles.addToCartBtn}
-                        onClick={() => handleAddToCart(product)}
+                        className={`${styles.addToCartBtn} ${isAdded ? styles.addToCartBtnAdded : ''}`}
+                        onClick={(e) => handleAddToCart(product, e.currentTarget)}
                         aria-label={`Add ${product.title} to cart`}
                       >
-                        {addedId === product.id ? (
+                        {isAdded ? (
                           <>
-                            <Check size={14} aria-hidden="true" /> Added
+                            <Check size={14} aria-hidden="true" /> Added!
                           </>
                         ) : (
                           <>
@@ -365,7 +368,8 @@ function BrowseContent() {
                     </div>
                   </div>
                 </article>
-              ))}
+                );
+              })}
             </div>
           )}
         </main>
