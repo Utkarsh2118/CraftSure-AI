@@ -55,9 +55,11 @@ This document describes the deployment architecture, environment configuration, 
 | `NODE_ENV` | Environment mode | `production` |
 | `PORT` | Listening port | `4000` |
 | `DATABASE_URL` | PostgreSQL transaction pooler URL | `postgresql://postgres.[ref]:[pass]@aws-0-ap-south-1.pooler.supabase.com:6543/postgres` |
-| `CORS_ORIGIN` | Allowed web origin | `https://craftsure.ai` |
+| `CORS_ORIGIN` | Additional comma-separated allowed web origins (HTTPS required in production) | `https://craft-sure-ai.vercel.app` |
 | `JWT_SECRET` | Secret or public key for Supabase JWT verification | High-entropy string |
 | `AI_SERVICE_URL` | Internal URL for AI service | `http://ai-service:8000` |
+
+> **CORS Policy:** The production frontend (`https://craft-sure-ai.vercel.app`) is allowlisted by default. In `production`, any extra `CORS_ORIGIN` entries must use `https://` (wildcard `*` and `http://` origins are rejected), and Vercel preview deployments must be explicitly allowlisted in `CORS_ORIGIN` if they need API access.
 
 ### `apps/web`
 | Variable | Description | Example |
