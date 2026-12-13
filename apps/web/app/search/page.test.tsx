@@ -161,4 +161,108 @@ describe('VisualSearchPage Live CLIP+FAISS Integration (Phase C)', () => {
     ).toBeInTheDocument();
     expect(screen.getByText(/Calibrated Confidence: 22%/i)).toBeInTheDocument();
   });
+
+  it('rejects files larger than 5 MB before calling visualSearch', async () => {
+    const searchSpy = vi.spyOn(api, 'visualSearch');
+    const { container } = render(<VisualSearchPage />);
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const oversizedFile = new File([new Uint8Array(10)], 'large.jpg', { type: 'image/jpeg' });
+    Object.defineProperty(oversizedFile, 'size', { value: 5 * 1024 * 1024 + 1 });
+
+    fireEvent.change(fileInput, { target: { files: [oversizedFile] } });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /Image file size must be between 1 byte and 5 MB/i,
+    );
+    expect(searchSpy).not.toHaveBeenCalled();
+  });
+
+  it('shows scanning overlay while pending, removes it on success, and preserves exact stroke-dashoffset', async () => {
+    let resolveSearch!: (val: Awaited<ReturnType<typeof api.visualSearch>>) => void;
+    vi.spyOn(api, 'visualSearch').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSearch = resolve;
+        }),
+    );
+
+    const { container } = render(<VisualSearchPage />);
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'saree.png', {
+      type: 'image/png',
+    });
+
+    fireEvent.change(fileInput, { target: { files: [pngFile] } });
+
+    const overlay = await screen.findByTestId('visual-search-scan-overlay');
+    expect(overlay).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getByText(/Analyzing Visual Signature/i)).toBeInTheDocument();
+
+    resolveSearch({
+      status: 'similarity_match',
+      calibratedConfidence: 0.87,
+      topMatches: [
+        {
+          craftDefinitionId: 'craft-banarasi-silk',
+          craftName: 'Banarasi Silk & Brocade',
+          craftSlug: 'banarasi-silk',
+          primaryDistrictName: 'Varanasi',
+          detectedTechniques: ['Kadwa Weaving'],
+          visualSimilarityScore: 0.87,
+        },
+      ],
+      matchedProducts: [],
+      disclaimer:
+        'Visual similarity indicates stylistic match only. Authenticity requires artisan verification.',
+    });
+
+    expect(await screen.findByText('Banarasi Silk & Brocade')).toBeInTheDocument();
+    expect(screen.queryByTestId('visual-search-scan-overlay')).not.toBeInTheDocument();
+    expect(screen.getByText('87%')).toBeInTheDocument();
+
+    const circumference = 2 * Math.PI * 36;
+    const expectedOffset = circumference - 0.87 * circumference;
+    const ringCircle = container.querySelector('circle[stroke-dashoffset]');
+    expect(Number(ringCircle?.getAttribute('stroke-dashoffset'))).toBeCloseTo(expectedOffset, 4);
+  });
+
+  it('removes scanning overlay on API error and recovers on Retry Analysis', async () => {
+    const searchSpy = vi
+      .spyOn(api, 'visualSearch')
+      .mockRejectedValueOnce(new Error('AI service unavailable'))
+      .mockResolvedValueOnce({
+        status: 'similarity_match',
+        calibratedConfidence: 0.78,
+        topMatches: [
+          {
+            craftDefinitionId: 'craft-brass',
+            craftName: 'Moradabad Brassware',
+            craftSlug: 'moradabad-brassware',
+            primaryDistrictName: 'Moradabad',
+            detectedTechniques: ['Naqqaashi'],
+            visualSimilarityScore: 0.78,
+          },
+        ],
+        matchedProducts: [],
+        disclaimer:
+          'Visual similarity indicates stylistic match only. Authenticity requires artisan verification.',
+      });
+
+    const { container } = render(<VisualSearchPage />);
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'brass.png', {
+      type: 'image/png',
+    });
+
+    fireEvent.change(fileInput, { target: { files: [pngFile] } });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('AI service unavailable');
+    expect(screen.queryByTestId('visual-search-scan-overlay')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Retry Analysis/i }));
+
+    expect(await screen.findByText('Moradabad Brassware')).toBeInTheDocument();
+    expect(screen.queryByTestId('visual-search-scan-overlay')).not.toBeInTheDocument();
+    expect(searchSpy).toHaveBeenCalledTimes(2);
+  });
 });
