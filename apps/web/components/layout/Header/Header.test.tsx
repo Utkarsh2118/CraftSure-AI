@@ -1,6 +1,6 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { Header } from './Header';
 import * as AuthContextModule from '@/lib/auth/AuthContext';
 import { useCartStore } from '@/lib/store/cart';
@@ -24,36 +24,53 @@ describe('Header component', () => {
     });
   });
 
-  const expectAllNavigationLinks = () => {
-    expect(screen.getByRole('link', { name: 'Browse' })).toHaveAttribute('href', '/browse');
-    expect(screen.getByRole('link', { name: 'Districts' })).toHaveAttribute('href', '/districts');
-    expect(screen.getByRole('link', { name: 'Crafts' })).toHaveAttribute('href', '/crafts');
-
-    expect(screen.getByRole('link', { name: 'Artisan Studio' })).toHaveAttribute(
-      'href',
-      '/artisan/dashboard',
-    );
-
-    expect(screen.getByRole('link', { name: 'Sell with Us' })).toHaveAttribute(
-      'href',
-      '/artisan/apply',
-    );
-
-    expect(screen.getByRole('link', { name: 'About' })).toHaveAttribute('href', '/about');
-
-    expect(screen.getByRole('link', { name: 'Admin Console' })).toHaveAttribute(
-      'href',
-      '/admin',
-    );
-  };
-
-  it('renders brand and all navigation links for unauthenticated visitors', () => {
+  it('renders public navigation links and hides Admin and Artisan Studio for unauthenticated visitors', () => {
     render(<Header />);
 
     expect(screen.getByRole('banner')).toBeInTheDocument();
     expect(screen.getByLabelText(/CraftSure AI — Go to homepage/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Browse' })).toHaveAttribute('href', '/browse');
+    expect(screen.getByRole('link', { name: 'Districts' })).toHaveAttribute('href', '/districts');
+    expect(screen.getByRole('link', { name: 'Crafts' })).toHaveAttribute('href', '/crafts');
+    expect(screen.getByRole('link', { name: 'Sell with Us' })).toHaveAttribute(
+      'href',
+      '/artisan/apply',
+    );
+    expect(screen.getByRole('link', { name: 'About' })).toHaveAttribute('href', '/about');
+    expect(screen.queryByRole('link', { name: 'Admin' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Artisan Studio' })).not.toBeInTheDocument();
+  });
 
-    expectAllNavigationLinks();
+  it('hides Admin and shows Sell with Us for authenticated buyers', () => {
+    vi.spyOn(AuthContextModule, 'useAuth').mockReturnValue({
+      user: null,
+      session: null,
+      profile: {
+        id: 'buyer-1',
+        email: 'buyer@craftsure.ai',
+        role: 'buyer',
+        displayName: 'Asha Devi',
+      },
+      artisanProfile: null,
+      token: 'jwt',
+      isLoading: false,
+      profileError: null,
+      isAuthenticated: true,
+      syncSessionProfile: vi.fn(),
+      refreshProfile: vi.fn(),
+      signInWithGoogle: vi.fn(),
+      signOut: vi.fn(),
+    });
+
+    render(<Header />);
+
+    expect(screen.queryByRole('link', { name: 'Admin' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Artisan Studio' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Sell with Us' })).toHaveAttribute(
+      'href',
+      '/artisan/apply',
+    );
+    expect(screen.getByRole('link', { name: 'My Orders' })).toHaveAttribute('href', '/orders');
   });
 
   it('renders action links with accessible labels', () => {
@@ -72,7 +89,7 @@ describe('Header component', () => {
     );
   });
 
-  it('shows all navigation links for approved artisans', () => {
+  it('shows Artisan Studio and hides Sell with Us and Admin for approved artisans', () => {
     vi.spyOn(AuthContextModule, 'useAuth').mockReturnValue({
       user: null,
       session: null,
@@ -97,7 +114,12 @@ describe('Header component', () => {
 
     render(<Header />);
 
-    expectAllNavigationLinks();
+    expect(screen.getByRole('link', { name: 'Artisan Studio' })).toHaveAttribute(
+      'href',
+      '/artisan/dashboard',
+    );
+    expect(screen.queryByRole('link', { name: 'Sell with Us' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Admin' })).not.toBeInTheDocument();
     expect(screen.getByText('Ramzan')).toBeInTheDocument();
 
     expect(screen.getByRole('link', { name: 'My Orders' })).toHaveAttribute(
@@ -106,7 +128,84 @@ describe('Header component', () => {
     );
   });
 
-  it('shows all navigation links for store_admin and platform_admin', () => {
+  it('hides Artisan Studio and Admin and shows Sell with Us for pending and rejected artisans', () => {
+    for (const approvalStatus of ['pending', 'rejected'] as const) {
+      vi.spyOn(AuthContextModule, 'useAuth').mockReturnValue({
+        user: null,
+        session: null,
+        profile: {
+          id: `art-${approvalStatus}`,
+          email: 'applicant@craftsure.ai',
+          role: 'artisan',
+          displayName: 'Meera Kumari',
+        },
+        artisanProfile: {
+          approvalStatus,
+        } as ArtisanProfile,
+        token: 'jwt',
+        isLoading: false,
+        profileError: null,
+        isAuthenticated: true,
+        syncSessionProfile: vi.fn(),
+        refreshProfile: vi.fn(),
+        signInWithGoogle: vi.fn(),
+        signOut: vi.fn(),
+      });
+
+      const { unmount } = render(<Header />);
+
+      expect(screen.queryByRole('link', { name: 'Artisan Studio' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: 'Admin' })).not.toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Sell with Us' })).toHaveAttribute(
+        'href',
+        '/artisan/apply',
+      );
+
+      unmount();
+    }
+  });
+
+  it('hides Admin inside the opened mobile menu for buyers and artisans', () => {
+    const cases = [
+      { role: 'buyer' as const, artisanProfile: null },
+      {
+        role: 'artisan' as const,
+        artisanProfile: { approvalStatus: 'approved' } as ArtisanProfile,
+      },
+    ];
+
+    for (const { role, artisanProfile } of cases) {
+      vi.spyOn(AuthContextModule, 'useAuth').mockReturnValue({
+        user: null,
+        session: null,
+        profile: {
+          id: `user-${role}`,
+          email: `${role}@craftsure.ai`,
+          role,
+          displayName: 'Test User',
+        },
+        artisanProfile,
+        token: 'jwt',
+        isLoading: false,
+        profileError: null,
+        isAuthenticated: true,
+        syncSessionProfile: vi.fn(),
+        refreshProfile: vi.fn(),
+        signInWithGoogle: vi.fn(),
+        signOut: vi.fn(),
+      });
+
+      const { unmount } = render(<Header />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Open menu' }));
+      const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+      expect(within(mobileNav).queryByRole('link', { name: 'Admin' })).not.toBeInTheDocument();
+
+      unmount();
+    }
+  });
+
+  it('shows Admin and hides Sell with Us and Artisan Studio for store_admin and platform_admin', () => {
     for (const role of ['store_admin', 'platform_admin'] as const) {
       vi.spyOn(AuthContextModule, 'useAuth').mockReturnValue({
         user: null,
@@ -130,11 +229,42 @@ describe('Header component', () => {
 
       const { unmount } = render(<Header />);
 
-      expectAllNavigationLinks();
+      expect(screen.getByRole('link', { name: 'Admin' })).toHaveAttribute('href', '/admin');
+      expect(screen.queryByRole('link', { name: 'Sell with Us' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: 'Artisan Studio' })).not.toBeInTheDocument();
       expect(screen.getByText('Curator')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Open menu' }));
+      const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+      expect(within(mobileNav).getByRole('link', { name: 'Admin' })).toHaveAttribute(
+        'href',
+        '/admin',
+      );
 
       unmount();
     }
+  });
+
+  it('closes the mobile navigation menu when Escape is pressed', () => {
+    render(<Header />);
+
+    const menuButton = screen.getByRole('button', { name: 'Open menu' });
+    expect(menuButton).toHaveAttribute('aria-expanded', 'false');
+    expect(menuButton).toHaveAttribute('aria-controls', 'mobile-nav');
+
+    fireEvent.click(menuButton);
+    expect(screen.getByRole('navigation', { name: 'Mobile navigation' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close menu' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('navigation', { name: 'Mobile navigation' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open menu' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
   });
 
   it('displays total cart quantity, caps at 99+, and bounces only on increase', () => {

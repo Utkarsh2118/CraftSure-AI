@@ -11,27 +11,34 @@
 
 /* ── Color Tokens ────────────────────────────────────────────────────────── */
 :root {
-  /* Surface scale — warm white/cream base */
-  --color-surface-0: #fafaf7;
-  --color-surface-1: #f4f1eb;
-  --color-surface-2: #e8e2d9;
-  --color-surface-3: #d9d2c7;
+  /* Surface scale — warm ivory / cream base */
+  --color-surface-0: #faf8f2;
+  --color-surface-1: #f5f2e9;
+  --color-surface-2: #e8e2d5;
+  --color-surface-3: #d8d0c0;
+  --color-surface-elevated: #fffdf8;
 
   /* Text */
   --color-text-primary: #1c1814;
   --color-text-secondary: #5c5449;
   --color-text-muted: #9c9188;
-  --color-text-inverse: #fafaf7;
+  --color-text-inverse: #fffdf8;
 
-  /* Brand — Teal (primary actions, links) */
-  --color-brand: #2e7d6e;
-  --color-brand-dark: #1f5c51;
-  --color-brand-light: #e8f5f2;
+  /* Brand — Forest Green (primary actions, links) */
+  --color-brand: #244c3a;
+  --color-brand-dark: #1b3a2c;
+  --color-brand-hover: #315b42;
+  --color-brand-light: #edf3eb;
 
-  /* Accent — Terracotta (secondary actions, highlights) */
-  --color-accent: #c0623a;
-  --color-accent-dark: #9a4a29;
+  /* Accent — Muted Terracotta (secondary actions, highlights) */
+  --color-accent: #a66a4c;
+  --color-accent-dark: #8c5439;
   --color-accent-light: #faf0eb;
+
+  /* Heritage Gold — Subtle institutional & craft accents */
+  --color-gold: #b58a4a;
+  --color-gold-light: #f6ecd7;
+  --color-gold-border: #d6b781;
 
   /* Semantic */
   --color-success: #2d6a4f;
