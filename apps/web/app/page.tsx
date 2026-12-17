@@ -1,515 +1,271 @@
-
+import Image from 'next/image';
 import Link from 'next/link';
-import { Header } from '@/components/layout/Header/Header';
+import { Footer, Header } from '@/components/layout';
 import styles from './page.module.css';
 
 const crafts = [
   {
     name: 'Chikankari',
     location: 'Lucknow',
-    description: 'Delicate embroidery crafted with patience and timeless elegance.',
-    symbol: '✿',
-    color: '#f1e5dc',
-    link: '/browse',
+    description: 'Delicate hand embroidery crafted with patience and timeless elegance.',
+    imageSrc: '/images/products/chikankari-kurta.jpg',
+    imageAlt: 'Hand-embroidered Lucknow Chikankari white cotton kurta',
+    href: '/crafts/lucknow-chikankari',
   },
   {
     name: 'Banarasi Silk',
     location: 'Varanasi',
-    description: 'Luxurious silk weaving inspired by centuries of tradition.',
-    symbol: '✧',
-    color: '#eee3cb',
-    link: '/browse',
+    description: 'Luxurious handloom silk weaving inspired by centuries of tradition.',
+    imageSrc: '/images/products/banarasi-saree.jpg',
+    imageAlt: 'Handwoven Banarasi silk saree with traditional zari brocade',
+    href: '/crafts/banarasi-silk',
   },
   {
     name: 'Brass Handicrafts',
     location: 'Moradabad',
-    description: 'Beautiful metalwork shaped by skilled artisan hands.',
-    symbol: '◈',
-    color: '#e8dfc9',
-    link: '/browse',
+    description: 'Hand-engraved brassware shaped and chased by skilled artisan hands.',
+    imageSrc: '/images/products/moradabad-brass-urn.jpg',
+    imageAlt: 'Moradabad hand-engraved brass urn with floral motifs',
+    href: '/crafts/moradabad-brassware',
   },
   {
     name: 'Terracotta',
     location: 'Gorakhpur',
-    description: 'Earth, imagination and tradition transformed into art.',
-    symbol: '❋',
-    color: '#f0dfd6',
-    link: '/browse',
+    description: 'River clay, imagination and firing tradition transformed into art.',
+    imageSrc: '/images/products/terracotta-elephant.jpg',
+    imageAlt: 'Gorakhpur terracotta clay elephant sculpture with hand-applied filigree',
+    href: '/crafts/gorakhpur-terracotta',
   },
-];
+] as const;
 
 const highlights = [
   {
     number: '01',
     title: 'Discover Authentic Crafts',
     description:
-      'Explore handmade products inspired by the cultural heritage of Uttar Pradesh.',
+      'Explore handmade products rooted in the regional craft heritage of Uttar Pradesh.',
   },
   {
     number: '02',
     title: 'Meet Artisan Communities',
     description:
-      'Discover the makers, their traditions and the stories behind every creation.',
+      'Learn about the makers, traditional techniques and stories behind each creation.',
   },
   {
     number: '03',
     title: 'Explore Craft Regions',
     description:
-      'Learn about the districts, techniques and cultural identity of regional crafts.',
+      'Browse regional craft traditions by district, material and cultural identity.',
   },
-];
+] as const;
 
 export default function HomePage() {
   return (
     <>
       <Header />
 
-      <main id="main-content">
+      <main id="main-content" className={styles.main}>
         {/* HERO SECTION */}
-        <div className="container">
-          <section className={styles.hero}>
-            <div className={styles.heroContent}>
-              <span className={styles.heroEyebrow}>
-                <span className={styles.heroDot} />
-                MADE IN UTTAR PRADESH
-              </span>
-
-              <h1 className={styles.heroTitle}>
-                Every craft has a story.
-                <span>Every artisan deserves a stage.</span>
-              </h1>
-
-              <p className={styles.heroDescription}>
-                Discover the timeless beauty of Uttar Pradesh&apos;s handmade
-                treasures. Explore authentic crafts, meet artisan communities,
-                and bring generations of creativity into your home.
-              </p>
-
-              <div className={styles.heroActions}>
-                <Link href="/browse" className={styles.heroPrimaryBtn}>
-                  Explore Handcrafted Products
-                  <span aria-hidden="true">→</span>
-                </Link>
-
-                <Link href="/districts" className={styles.heroSecondaryBtn}>
-                  Discover Craft Regions
-                </Link>
-              </div>
-
-              <div className={styles.heroStats}>
-                <div className={styles.heroStat}>
-                  <strong>ODOP</strong>
-                  <span>District crafts</span>
-                </div>
-
-                <div className={styles.heroStatDivider} />
-
-                <div className={styles.heroStat}>
-                  <strong>Heritage</strong>
-                  <span>Generations of skill</span>
-                </div>
-
-                <div className={styles.heroStatDivider} />
-
-                <div className={styles.heroStat}>
-                  <strong>Handmade</strong>
-                  <span>Made by artisans</span>
-                </div>
-              </div>
-            </div>
-
-            {/* CSS-BASED CRAFT VISUAL */}
-            <div className={styles.heroVisual}>
-              <div className={styles.heroDecorCircle} />
-
-              <div className={styles.heroCraftPanel}>
-                <span className={styles.heroPanelLabel}>
-                  THE ART OF UTTAR PRADESH
+        <section className={styles.heroSection}>
+          <div className="container">
+            <div className={styles.hero}>
+              <div className={styles.heroContent}>
+                <span className={styles.heroEyebrow}>
+                  <span className={styles.heroDot} aria-hidden="true" />
+                  MADE IN UTTAR PRADESH
                 </span>
 
-                <div className={styles.heroCraftArtwork}>
-                  <div className={styles.artOuterCircle}>
-                    <div className={styles.artInnerCircle}>
-                      <div className={styles.artCenter}>✦</div>
+                <h1 className={styles.heroTitle}>
+                  Every craft has a story.
+                  <span className={styles.heroTitleAccent}>
+                    Every artisan deserves a stage.
+                  </span>
+                </h1>
 
-                      <span className={styles.artTop}>✧</span>
-                      <span className={styles.artRight}>✧</span>
-                      <span className={styles.artBottom}>✧</span>
-                      <span className={styles.artLeft}>✧</span>
-                    </div>
-                  </div>
+                <p className={styles.heroDescription}>
+                  Discover the timeless beauty of Uttar Pradesh&apos;s handmade
+                  treasures. Explore regional crafts, meet artisan communities,
+                  and bring generations of creativity into your home.
+                </p>
 
-                  <div className={styles.artSideDecoration}>
-                    <span>✦</span>
-                    <span>✧</span>
-                    <span>✦</span>
-                  </div>
-                </div>
-
-                <div className={styles.heroCraftInfo}>
-                  <div>
-                    <span className={styles.heroCraftSmall}>
-                      CRAFTED WITH CULTURE
+                <div className={styles.heroActions}>
+                  <Link href="/browse" className={styles.heroPrimaryBtn}>
+                    Explore Handcrafted Products
+                    <span className={styles.heroPrimaryArrow} aria-hidden="true">
+                      →
                     </span>
-                    <h2>Tradition, beautifully preserved.</h2>
+                  </Link>
+
+                  <Link href="/districts" className={styles.heroSecondaryBtn}>
+                    Discover Craft Regions
+                  </Link>
+                </div>
+
+                <div className={styles.heroStats}>
+                  <div className={styles.heroStat}>
+                    <strong>ODOP</strong>
+                    <span>District crafts</span>
                   </div>
 
-                  <span className={styles.heroCraftNumber}>01</span>
+                  <div className={styles.heroStatDivider} aria-hidden="true" />
+
+                  <div className={styles.heroStat}>
+                    <strong>Heritage</strong>
+                    <span>Generations of skill</span>
+                  </div>
+
+                  <div className={styles.heroStatDivider} aria-hidden="true" />
+
+                  <div className={styles.heroStat}>
+                    <strong>Handmade</strong>
+                    <span>Made by artisans</span>
+                  </div>
                 </div>
               </div>
 
-              <div className={styles.heroFloatingCard}>
-                <span className={styles.floatingIcon}>✧</span>
+              <div className={styles.heroVisual}>
+                <div className={styles.heroCraftPanel}>
+                  <div className={styles.heroPanelHeader}>
+                    <span className={styles.heroPanelLabel}>
+                      THE ART OF UTTAR PRADESH
+                    </span>
+                    <span className={styles.heroPanelTag}>Saharanpur</span>
+                  </div>
 
-                <div>
-                  <strong>Rooted in heritage</strong>
-                  <span>Celebrating local artisans</span>
+                  <div className={styles.heroImageFrame}>
+                    <Image
+                      src="/images/products/saharanpur-screen.jpg"
+                      alt="Hand-carved Saharanpur wooden jali screen showcasing intricate Uttar Pradesh joinery"
+                      width={763}
+                      height={508}
+                      sizes="(max-width: 860px) 100vw, 440px"
+                      priority
+                      className={styles.heroImage}
+                    />
+                  </div>
+
+                  <div className={styles.heroCraftInfo}>
+                    <div>
+                      <span className={styles.heroCraftSmall}>
+                        CRAFTED WITH CULTURE
+                      </span>
+                      <p className={styles.heroCraftSubtitle}>
+                        Tradition, beautifully preserved.
+                      </p>
+                    </div>
+
+                    <span className={styles.heroCraftNumber} aria-hidden="true">
+                      01
+                    </span>
+                  </div>
                 </div>
-              </div>
-
-              <div className={styles.heroVerticalText}>
-                CRAFT · CULTURE · COMMUNITY
               </div>
             </div>
-          </section>
-        </div>
+          </div>
+        </section>
 
         {/* CRAFT COLLECTION */}
-        <section
-          style={{
-            background: '#fffdf8',
-            padding: '75px 0',
-            borderTop: '1px solid #ebe5d9',
-          }}
-        >
+        <section className={styles.collectionSection} aria-labelledby="heritage-crafts-heading">
           <div className="container">
-            <div
-              style={{
-                textAlign: 'center',
-                maxWidth: '700px',
-                margin: '0 auto 40px',
-              }}
-            >
-              <span
-                style={{
-                  color: '#a66a4c',
-                  fontSize: '0.75rem',
-                  fontWeight: 700,
-                  letterSpacing: '2px',
-                }}
-              >
-                FROM THE HEART OF INDIA
-              </span>
+            <div className={styles.sectionHeader}>
+              <span className={styles.sectionEyebrow}>FROM THE HEART OF INDIA</span>
 
-              <h2
-                style={{
-                  color: '#244c3a',
-                  fontFamily: 'Georgia, serif',
-                  fontSize: 'clamp(2rem, 4vw, 2.8rem)',
-                  fontWeight: 500,
-                  margin: '14px 0',
-                }}
-              >
+              <h2 id="heritage-crafts-heading" className={styles.sectionTitle}>
                 Explore Our Craft Heritage
               </h2>
 
-              <p
-                style={{
-                  color: '#68685f',
-                  lineHeight: 1.8,
-                  fontSize: '0.95rem',
-                }}
-              >
+              <p className={styles.sectionLead}>
                 Every region has its own identity. Every craft carries
                 generations of knowledge, creativity and culture.
               </p>
             </div>
 
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 230px), 1fr))',
-                gap: '20px',
-              }}
-            >
+            <div className={styles.craftGrid}>
               {crafts.map((craft) => (
-                <Link
-                  key={craft.name}
-                  href={craft.link}
-                  style={{
-                    display: 'block',
-                    textDecoration: 'none',
-                    background: '#fff',
-                    border: '1px solid #ebe5d9',
-                    borderRadius: '18px',
-                    padding: '24px',
-                    transition: 'transform 0.2s ease',
-                  }}
-                >
-                  <div
-                    style={{
-                      height: '155px',
-                      borderRadius: '13px',
-                      background: craft.color,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      marginBottom: '20px',
-                    }}
-                  >
-                    <span
-                      style={{
-                        fontSize: '4rem',
-                        color: '#a66a4c',
-                        fontFamily: 'Georgia, serif',
-                      }}
-                    >
-                      {craft.symbol}
-                    </span>
+                <Link key={craft.name} href={craft.href} className={styles.craftCard}>
+                  <div className={styles.craftImageWrap}>
+                    <Image
+                      src={craft.imageSrc}
+                      alt={craft.imageAlt}
+                      fill
+                      sizes="(max-width: 560px) 100vw, (max-width: 1024px) 50vw, 280px"
+                      className={styles.craftImage}
+                    />
                   </div>
 
-                  <span
-                    style={{
-                      color: '#a66a4c',
-                      fontSize: '0.7rem',
-                      fontWeight: 700,
-                      letterSpacing: '1.3px',
-                      textTransform: 'uppercase',
-                    }}
-                  >
-                    {craft.location}
-                  </span>
+                  <span className={styles.craftLocation}>{craft.location}</span>
+                  <h3 className={styles.craftTitle}>{craft.name}</h3>
+                  <p className={styles.craftDescription}>{craft.description}</p>
 
-                  <h3
-                    style={{
-                      color: '#244c3a',
-                      fontFamily: 'Georgia, serif',
-                      fontSize: '1.35rem',
-                      fontWeight: 500,
-                      margin: '8px 0',
-                    }}
-                  >
-                    {craft.name}
-                  </h3>
-
-                  <p
-                    style={{
-                      color: '#737269',
-                      fontSize: '0.85rem',
-                      lineHeight: 1.7,
-                      margin: 0,
-                    }}
-                  >
-                    {craft.description}
-                  </p>
-
-                  <span
-                    style={{
-                      display: 'inline-block',
-                      marginTop: '18px',
-                      color: '#315b42',
-                      fontSize: '0.85rem',
-                      fontWeight: 700,
-                    }}
-                  >
-                    Explore craft →
+                  <span className={styles.craftLinkLabel}>
+                    Explore craft <span aria-hidden="true">→</span>
                   </span>
                 </Link>
               ))}
             </div>
 
-            <div style={{ textAlign: 'center', marginTop: '35px' }}>
-              <Link
-                href="/browse"
-                style={{
-                  display: 'inline-flex',
-                  padding: '14px 24px',
-                  borderRadius: '10px',
-                  background: '#244c3a',
-                  color: '#fffdf8',
-                  textDecoration: 'none',
-                  fontWeight: 700,
-                  fontSize: '0.9rem',
-                }}
-              >
-                View All Crafts →
+            <div className={styles.collectionActions}>
+              <Link href="/browse" className={styles.collectionCta}>
+                View All Crafts <span aria-hidden="true">→</span>
               </Link>
             </div>
           </div>
         </section>
 
         {/* WHY CRAFTSURE */}
-        <section
-          style={{
-            background: '#f5f2e9',
-            padding: '75px 0',
-          }}
-        >
+        <section className={styles.purposeSection} aria-labelledby="our-purpose-heading">
           <div className="container">
-            <div
-              style={{
-                textAlign: 'center',
-                maxWidth: '650px',
-                margin: '0 auto 45px',
-              }}
-            >
-              <span
-                style={{
-                  color: '#a66a4c',
-                  fontSize: '0.75rem',
-                  fontWeight: 700,
-                  letterSpacing: '2px',
-                }}
-              >
-                OUR PURPOSE
-              </span>
+            <div className={styles.sectionHeader}>
+              <span className={styles.sectionEyebrow}>OUR PURPOSE</span>
 
-              <h2
-                style={{
-                  color: '#244c3a',
-                  fontFamily: 'Georgia, serif',
-                  fontSize: 'clamp(2rem, 4vw, 2.7rem)',
-                  fontWeight: 500,
-                  margin: '14px 0',
-                }}
-              >
+              <h2 id="our-purpose-heading" className={styles.sectionTitle}>
                 Keeping tradition alive
               </h2>
 
-              <p
-                style={{
-                  color: '#68685f',
-                  lineHeight: 1.8,
-                }}
-              >
+              <p className={styles.sectionLead}>
                 CraftSure AI connects culture, craftsmanship and discovery
                 through a thoughtfully curated digital experience.
               </p>
             </div>
 
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 250px), 1fr))',
-                gap: '22px',
-              }}
-            >
+            <div className={styles.purposeGrid}>
               {highlights.map((item) => (
-                <div
-                  key={item.number}
-                  style={{
-                    background: '#fffdf8',
-                    border: '1px solid #e7dfd2',
-                    borderRadius: '18px',
-                    padding: '30px',
-                  }}
-                >
-                  <span
-                    style={{
-                      color: '#b58a64',
-                      fontFamily: 'Georgia, serif',
-                      fontSize: '1.8rem',
-                    }}
-                  >
+                <article key={item.number} className={styles.purposeCard}>
+                  <span className={styles.purposeNumber} aria-hidden="true">
                     {item.number}
                   </span>
-
-                  <h3
-                    style={{
-                      color: '#244c3a',
-                      fontFamily: 'Georgia, serif',
-                      fontSize: '1.3rem',
-                      fontWeight: 500,
-                      margin: '18px 0 10px',
-                    }}
-                  >
-                    {item.title}
-                  </h3>
-
-                  <p
-                    style={{
-                      color: '#737269',
-                      fontSize: '0.9rem',
-                      lineHeight: 1.8,
-                      margin: 0,
-                    }}
-                  >
-                    {item.description}
-                  </p>
-                </div>
+                  <h3 className={styles.purposeCardTitle}>{item.title}</h3>
+                  <p className={styles.purposeCardDesc}>{item.description}</p>
+                </article>
               ))}
             </div>
           </div>
         </section>
 
         {/* DISTRICTS CTA */}
-        <section
-          style={{
-            background: '#244c3a',
-            padding: '65px 20px',
-            textAlign: 'center',
-          }}
-        >
+        <section className={styles.districtsSection} aria-labelledby="discover-origin-heading">
           <div className="container">
-            <span
-              style={{
-                color: '#e6bd78',
-                fontSize: '0.75rem',
-                fontWeight: 700,
-                letterSpacing: '2px',
-              }}
-            >
-              DISCOVER THE ORIGIN
-            </span>
+            <div className={styles.districtsInner}>
+              <span className={styles.districtsEyebrow}>DISCOVER THE ORIGIN</span>
 
-            <h2
-              style={{
-                color: '#fffdf8',
-                fontFamily: 'Georgia, serif',
-                fontSize: 'clamp(2rem, 4vw, 2.8rem)',
-                fontWeight: 500,
-                margin: '15px 0',
-              }}
-            >
-              A craft for every district.
-            </h2>
+              <h2 id="discover-origin-heading" className={styles.districtsTitle}>
+                A craft for every district.
+              </h2>
 
-            <p
-              style={{
-                color: '#e0e6dc',
-                maxWidth: '620px',
-                margin: '0 auto',
-                lineHeight: 1.8,
-              }}
-            >
-              Journey through the districts of Uttar Pradesh and discover
-              the unique art forms that make every place special.
-            </p>
+              <p className={styles.districtsLead}>
+                Journey through the districts of Uttar Pradesh and discover
+                the unique art forms that make every place special.
+              </p>
 
-            <Link
-              href="/districts"
-              style={{
-                display: 'inline-flex',
-                marginTop: '28px',
-                padding: '14px 25px',
-                background: '#fffdf8',
-                color: '#244c3a',
-                borderRadius: '10px',
-                textDecoration: 'none',
-                fontWeight: 700,
-              }}
-            >
-              Explore Districts →
-            </Link>
+              <Link href="/districts" className={styles.districtsCta}>
+                Explore Districts <span aria-hidden="true">→</span>
+              </Link>
+            </div>
           </div>
         </section>
       </main>
+
+      <Footer />
     </>
   );
 }
-
-
-
-
-
-
