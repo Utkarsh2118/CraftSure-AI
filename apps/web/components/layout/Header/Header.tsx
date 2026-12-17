@@ -79,7 +79,17 @@ export function Header() {
   const isBouncing = badgeState.bouncing;
   const badgeText = displayedTotal > 99 ? '99+' : String(displayedTotal);
 
-  const { user, profile, signOut } = useAuth();
+  const { user, profile, artisanProfile, signOut } = useAuth();
+
+  const isAdmin =
+    profile?.role === 'store_admin' ||
+    profile?.role === 'platform_admin';
+
+  const isApprovedArtisan =
+    profile?.role === 'artisan' &&
+    artisanProfile?.approvalStatus === 'approved';
+
+  const showApplyLink = !isAdmin && !isApprovedArtisan;
 
   const displayName =
     profile?.displayName?.split(' ')[0] ??
@@ -90,6 +100,23 @@ export function Header() {
   const isSignedIn = !!profile || !!user;
 
   const closeMobileMenu = () => setMobileMenuOpen(false);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) {
+      return;
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMobileMenuOpen(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [mobileMenuOpen]);
 
   return (
     <header className={styles.header} role="banner">
@@ -121,13 +148,17 @@ export function Header() {
             Crafts
           </Link>
 
-          <Link href="/artisan/dashboard" className={styles.navLink}>
-            Artisan Studio
-          </Link>
+          {isApprovedArtisan && (
+            <Link href="/artisan/dashboard" className={styles.navLink}>
+              Artisan Studio
+            </Link>
+          )}
 
-          <Link href="/artisan/apply" className={styles.navLink}>
-            Sell with Us
-          </Link>
+          {showApplyLink && (
+            <Link href="/artisan/apply" className={styles.navLink}>
+              Sell with Us
+            </Link>
+          )}
 
           <Link href="/about" className={styles.navLink}>
             About
@@ -176,10 +207,11 @@ export function Header() {
             )}
           </Link>
 
-          {/* Admin Console - Visible to Everyone */}
-          <Link href="/admin" className={styles.adminLink}>
-            Admin Console
-          </Link>
+          {isAdmin && (
+            <Link href="/admin" className={styles.adminLink}>
+              Admin
+            </Link>
+          )}
 
           {isSignedIn ? (
             <div className={styles.userProfile}>
@@ -245,21 +277,25 @@ export function Header() {
             Crafts
           </Link>
 
-          <Link
-            href="/artisan/dashboard"
-            className={styles.navLink}
-            onClick={closeMobileMenu}
-          >
-            Artisan Studio
-          </Link>
+          {isApprovedArtisan && (
+            <Link
+              href="/artisan/dashboard"
+              className={styles.navLink}
+              onClick={closeMobileMenu}
+            >
+              Artisan Studio
+            </Link>
+          )}
 
-          <Link
-            href="/artisan/apply"
-            className={styles.navLink}
-            onClick={closeMobileMenu}
-          >
-            Sell with Us
-          </Link>
+          {showApplyLink && (
+            <Link
+              href="/artisan/apply"
+              className={styles.navLink}
+              onClick={closeMobileMenu}
+            >
+              Sell with Us
+            </Link>
+          )}
 
           <Link
             href="/about"
@@ -279,13 +315,15 @@ export function Header() {
             </Link>
           )}
 
-          <Link
-            href="/admin"
-            className={styles.adminLink}
-            onClick={closeMobileMenu}
-          >
-            Admin Console
-          </Link>
+          {isAdmin && (
+            <Link
+              href="/admin"
+              className={styles.adminLink}
+              onClick={closeMobileMenu}
+            >
+              Admin
+            </Link>
+          )}
 
           {!isSignedIn ? (
             <Link
