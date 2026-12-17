@@ -479,6 +479,212 @@
 }
 
 /* ==========================================
+   AI VISUAL SEARCH SHOWCASE
+   ========================================== */
+
+.aiSearchSection {
+  background: var(--color-surface-0, #faf8f2);
+  padding: var(--space-16, 4rem) 0;
+  border-top: 1px solid var(--color-surface-2, #e8e2d5);
+}
+
+.aiSearchGrid {
+  display: grid;
+  grid-template-columns: 1fr 1.05fr;
+  align-items: start;
+  gap: var(--space-12, 3rem);
+}
+
+.aiSearchIntro {
+  max-width: 540px;
+}
+
+.aiSearchTitle {
+  color: var(--color-brand, #244c3a);
+  font-family: var(--font-display, Georgia, serif);
+  font-size: clamp(1.85rem, 3.6vw, 2.65rem);
+  font-weight: var(--font-weight-medium, 500);
+  line-height: var(--leading-tight, 1.25);
+  margin: var(--space-3, 0.75rem) 0 var(--space-4, 1rem);
+}
+
+.aiSearchLead {
+  color: var(--color-text-secondary, #5c5449);
+  font-size: var(--text-base, 1rem);
+  line-height: var(--leading-relaxed, 1.625);
+  margin: 0 0 var(--space-5, 1.25rem);
+}
+
+.aiDisclaimer {
+  padding: var(--space-3, 0.75rem) var(--space-4, 1rem);
+  border-left: 3px solid var(--color-gold, #b58a4a);
+  border-radius: 0 var(--radius-md, 8px) var(--radius-md, 8px) 0;
+  background: var(--color-surface-elevated, #fffdf8);
+  color: var(--color-text-secondary, #5c5449);
+  font-size: var(--text-xs, 0.75rem);
+  line-height: var(--leading-normal, 1.5);
+  margin: 0 0 var(--space-6, 1.5rem);
+}
+
+.aiSearchActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3, 0.75rem);
+}
+
+.aiStepsList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 1rem);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.aiStepCard {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-4, 1rem);
+  padding: var(--space-5, 1.25rem) var(--space-6, 1.5rem);
+  background: var(--color-surface-elevated, #fffdf8);
+  border: 1px solid var(--color-surface-2, #e8e2d5);
+  border-radius: var(--radius-xl, 16px);
+}
+
+.aiStepNumber {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: var(--radius-full, 9999px);
+  background: var(--color-brand-light, #edf3eb);
+  border: 1px solid var(--color-gold-border, #d6b781);
+  color: var(--color-brand, #244c3a);
+  font-family: var(--font-display, Georgia, serif);
+  font-size: var(--text-sm, 0.875rem);
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+.aiStepTitle {
+  color: var(--color-brand, #244c3a);
+  font-family: var(--font-display, Georgia, serif);
+  font-size: var(--text-lg, 1.125rem);
+  font-weight: var(--font-weight-medium, 500);
+  margin: 0 0 4px;
+}
+
+.aiStepDesc {
+  color: var(--color-text-secondary, #5c5449);
+  font-size: var(--text-sm, 0.875rem);
+  line-height: var(--leading-normal, 1.5);
+  margin: 0;
+}
+
+/* ==========================================
+   REGIONAL CRAFT HIGHLIGHTS
+   ========================================== */
+
+.regionalSection {
+  background: var(--color-surface-elevated, #fffdf8);
+  padding: var(--space-16, 4rem) 0;
+  border-top: 1px solid var(--color-surface-2, #e8e2d5);
+}
+
+.regionalGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-6, 1.5rem);
+}
+
+.regionalCard {
+  display: flex;
+  flex-direction: column;
+  background: var(--color-surface-0, #faf8f2);
+  border: 1px solid var(--color-surface-2, #e8e2d5);
+  border-radius: var(--radius-xl, 16px);
+  padding: var(--space-6, 1.5rem);
+}
+
+.regionalCardTitle {
+  color: var(--color-brand, #244c3a);
+  font-family: var(--font-display, Georgia, serif);
+  font-size: var(--text-xl, 1.25rem);
+  font-weight: var(--font-weight-medium, 500);
+  margin: 6px 0 var(--space-3, 0.75rem);
+}
+
+.regionalCardDesc {
+  color: var(--color-text-secondary, #5c5449);
+  font-size: var(--text-sm, 0.875rem);
+  line-height: var(--leading-relaxed, 1.625);
+  margin: 0;
+  flex: 1;
+}
+
+.regionalCardLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  margin-top: var(--space-4, 1rem);
+  color: var(--color-brand-hover, #315b42);
+  font-size: var(--text-sm, 0.875rem);
+  font-weight: var(--font-weight-bold, 700);
+  text-decoration: none;
+  width: fit-content;
+}
+
+.regionalCardLink:hover {
+  color: var(--color-brand-dark, #1b3a2c);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.regionalCardLink:focus-visible {
+  outline: 2px solid var(--color-brand, #244c3a);
+  outline-offset: 3px;
+  border-radius: var(--radius-sm, 4px);
+}
+
+.regionalActions {
+  display: flex;
+  justify-content: center;
+  margin-top: var(--space-10, 2.5rem);
+}
+
+/* ==========================================
+   PROVENANCE & TRUST
+   ========================================== */
+
+.provenanceSection {
+  background: var(--color-surface-1, #f5f2e9);
+  padding: var(--space-16, 4rem) 0;
+  border-top: 1px solid var(--color-surface-2, #e8e2d5);
+}
+
+.provenanceGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-6, 1.5rem);
+}
+
+.provenanceCard {
+  background: var(--color-surface-elevated, #fffdf8);
+  border: 1px solid var(--color-surface-2, #e8e2d5);
+  border-top: 3px solid var(--color-brand, #244c3a);
+  border-radius: var(--radius-xl, 16px);
+  padding: var(--space-8, 2rem);
+}
+
+.provenanceActions {
+  display: flex;
+  justify-content: center;
+  margin-top: var(--space-10, 2.5rem);
+}
+
+/* ==========================================
    DISTRICTS CTA BANNER
    ========================================== */
 
@@ -564,16 +770,20 @@
 }
 
 @media (max-width: 860px) {
-  .hero {
+  .hero,
+  .aiSearchGrid {
     grid-template-columns: 1fr;
     gap: var(--space-8, 2rem);
   }
 
-  .heroContent {
+  .heroContent,
+  .aiSearchIntro {
     max-width: 100%;
   }
 
-  .purposeGrid {
+  .purposeGrid,
+  .regionalGrid,
+  .provenanceGrid {
     grid-template-columns: 1fr;
   }
 }
@@ -594,7 +804,8 @@
   }
 
   .heroPrimaryBtn,
-  .heroSecondaryBtn {
+  .heroSecondaryBtn,
+  .provenanceActions .collectionCta {
     width: 100%;
   }
 
@@ -610,6 +821,9 @@
 
   .collectionSection,
   .purposeSection,
+  .aiSearchSection,
+  .regionalSection,
+  .provenanceSection,
   .districtsSection {
     padding: var(--space-12, 3rem) 0;
   }

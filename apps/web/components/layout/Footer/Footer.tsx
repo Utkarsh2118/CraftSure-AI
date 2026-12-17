@@ -11,7 +11,7 @@ const MARKETPLACE_LINKS = [
 const HERITAGE_LINKS = [
   { href: '/districts', label: 'Craft Districts' },
   { href: '/crafts', label: 'Craft Directory' },
-  { href: '/provenance', label: 'Provenance & Trust' },
+  { href: '/about#provenance-rules', label: 'Provenance & Trust' },
   { href: '/about', label: 'About CraftSure AI' },
 ] as const;
 
