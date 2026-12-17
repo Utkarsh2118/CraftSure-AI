@@ -23,8 +23,20 @@
   padding: var(--space-16, 4rem) 0 var(--space-20, 5rem);
 }
 
+@keyframes heroFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .heroContent {
   max-width: 640px;
+  animation: heroFadeUp 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .heroEyebrow {
@@ -120,8 +132,20 @@
   transition: transform var(--transition-base, 200ms ease);
 }
 
-.heroPrimaryBtn:hover .heroPrimaryArrow {
+.heroPrimaryBtn:hover .heroPrimaryArrow,
+.heroPrimaryBtn:focus-visible .heroPrimaryArrow {
   transform: translateX(4px);
+}
+
+.heroPrimaryBtn:active,
+.heroSecondaryBtn:active {
+  transform: scale(0.985);
+}
+
+.heroPrimaryBtn:focus-visible,
+.heroSecondaryBtn:focus-visible {
+  outline: 2px solid var(--color-brand, #244c3a);
+  outline-offset: 3px;
 }
 
 .heroSecondaryBtn {
@@ -192,6 +216,7 @@
   border: 1px solid var(--color-gold-border, #d6b781);
   border-radius: var(--radius-xl, 16px);
   box-shadow: var(--shadow-lg, 0 8px 24px 0 rgba(28, 24, 20, 0.12));
+  animation: heroFadeUp 340ms cubic-bezier(0.22, 1, 0.36, 1) 60ms both;
 }
 
 .heroPanelHeader {
@@ -336,10 +361,15 @@
     border-color var(--transition-base, 200ms ease);
 }
 
-.craftCard:hover {
+.craftCard:hover,
+.craftCard:focus-visible {
   transform: translateY(-4px);
   border-color: var(--color-gold-border, #d6b781);
   box-shadow: var(--shadow-md, 0 4px 12px 0 rgba(28, 24, 20, 0.1));
+}
+
+.craftCard:active {
+  transform: translateY(-1px) scale(0.99);
 }
 
 .craftCard:focus-visible {
@@ -362,7 +392,8 @@
   transition: transform var(--transition-slow, 300ms ease);
 }
 
-.craftCard:hover .craftImage {
+.craftCard:hover .craftImage,
+.craftCard:focus-visible .craftImage {
   transform: scale(1.04);
 }
 
@@ -400,6 +431,16 @@
   font-weight: var(--font-weight-bold, 700);
 }
 
+.craftLinkLabel span {
+  display: inline-block;
+  transition: transform var(--transition-base, 200ms ease);
+}
+
+.craftCard:hover .craftLinkLabel span,
+.craftCard:focus-visible .craftLinkLabel span {
+  transform: translateX(3px);
+}
+
 .collectionActions {
   display: flex;
   justify-content: center;
@@ -428,6 +469,15 @@
   background: var(--color-brand-hover, #315b42);
   color: var(--color-text-inverse, #fffdf8);
   transform: translateY(-2px);
+}
+
+.collectionCta:active {
+  transform: scale(0.985);
+}
+
+.collectionCta:focus-visible {
+  outline: 2px solid var(--color-brand, #244c3a);
+  outline-offset: 3px;
 }
 
 /* ==========================================
@@ -549,6 +599,14 @@
   background: var(--color-surface-elevated, #fffdf8);
   border: 1px solid var(--color-surface-2, #e8e2d5);
   border-radius: var(--radius-xl, 16px);
+  transition:
+    border-color var(--transition-base, 200ms ease),
+    box-shadow var(--transition-base, 200ms ease);
+}
+
+.aiStepCard:hover {
+  border-color: var(--color-gold-border, #d6b781);
+  box-shadow: var(--shadow-sm, 0 1px 3px 0 rgba(28, 24, 20, 0.08));
 }
 
 .aiStepNumber {
@@ -605,6 +663,16 @@
   border: 1px solid var(--color-surface-2, #e8e2d5);
   border-radius: var(--radius-xl, 16px);
   padding: var(--space-6, 1.5rem);
+  transition:
+    transform var(--transition-base, 200ms ease),
+    border-color var(--transition-base, 200ms ease),
+    box-shadow var(--transition-base, 200ms ease);
+}
+
+.regionalCard:hover {
+  transform: translateY(-2px);
+  border-color: var(--color-gold-border, #d6b781);
+  box-shadow: var(--shadow-sm, 0 1px 3px 0 rgba(28, 24, 20, 0.08));
 }
 
 .regionalCardTitle {
@@ -634,6 +702,17 @@
   font-weight: var(--font-weight-bold, 700);
   text-decoration: none;
   width: fit-content;
+  transition: color var(--transition-fast, 100ms ease);
+}
+
+.regionalCardLink span {
+  display: inline-block;
+  transition: transform var(--transition-base, 200ms ease);
+}
+
+.regionalCardLink:hover span,
+.regionalCardLink:focus-visible span {
+  transform: translateX(3px);
 }
 
 .regionalCardLink:hover {
@@ -676,6 +755,14 @@
   border-top: 3px solid var(--color-brand, #244c3a);
   border-radius: var(--radius-xl, 16px);
   padding: var(--space-8, 2rem);
+  transition:
+    border-color var(--transition-base, 200ms ease),
+    box-shadow var(--transition-base, 200ms ease);
+}
+
+.provenanceCard:hover {
+  border-color: var(--color-gold-border, #d6b781);
+  box-shadow: var(--shadow-sm, 0 1px 3px 0 rgba(28, 24, 20, 0.08));
 }
 
 .provenanceActions {
@@ -747,6 +834,10 @@
   background: var(--color-gold-light, #f6ecd7);
   color: var(--color-brand-dark, #1b3a2c);
   transform: translateY(-2px);
+}
+
+.districtsCta:active {
+  transform: scale(0.985);
 }
 
 .districtsCta:focus-visible {
@@ -838,23 +929,47 @@
    ========================================== */
 
 @media (prefers-reduced-motion: reduce) {
+  .heroContent,
+  .heroCraftPanel {
+    animation: none;
+  }
+
   .heroPrimaryBtn,
   .heroSecondaryBtn,
   .heroPrimaryArrow,
   .craftCard,
   .craftImage,
+  .craftLinkLabel span,
   .collectionCta,
+  .aiStepCard,
+  .regionalCard,
+  .regionalCardLink,
+  .regionalCardLink span,
+  .provenanceCard,
   .districtsCta {
     transition: none;
   }
 
   .heroPrimaryBtn:hover,
+  .heroPrimaryBtn:active,
   .heroSecondaryBtn:hover,
+  .heroSecondaryBtn:active,
   .heroPrimaryBtn:hover .heroPrimaryArrow,
+  .heroPrimaryBtn:focus-visible .heroPrimaryArrow,
   .craftCard:hover,
+  .craftCard:focus-visible,
+  .craftCard:active,
   .craftCard:hover .craftImage,
+  .craftCard:focus-visible .craftImage,
+  .craftCard:hover .craftLinkLabel span,
+  .craftCard:focus-visible .craftLinkLabel span,
   .collectionCta:hover,
-  .districtsCta:hover {
+  .collectionCta:active,
+  .regionalCard:hover,
+  .regionalCardLink:hover span,
+  .regionalCardLink:focus-visible span,
+  .districtsCta:hover,
+  .districtsCta:active {
     transform: none;
   }
 }
