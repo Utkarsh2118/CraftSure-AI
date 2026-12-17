@@ -22,6 +22,9 @@ describe('HomePage (Phase 2 visual redesign)', () => {
     expect(h2s.map((el) => el.textContent)).toEqual([
       'Explore Our Craft Heritage',
       'Keeping tradition alive',
+      'Identify crafts by sight.',
+      'Living traditions across Uttar Pradesh',
+      'Clarity before every purchase',
       'A craft for every district.',
       'Marketplace',
       'Heritage & Trust',
@@ -86,6 +89,57 @@ describe('HomePage (Phase 2 visual redesign)', () => {
     expect(screen.getByRole('link', { name: /Explore Districts/i })).toHaveAttribute(
       'href',
       '/districts',
+    );
+  });
+
+  it('renders AI Visual Search showcase, Regional Craft Highlights, and Provenance & Trust sections', () => {
+    render(<HomePage />);
+
+    // AI Visual Search showcase
+    expect(screen.getByRole('link', { name: /Try AI Visual Search/i })).toHaveAttribute(
+      'href',
+      '/search',
+    );
+    expect(
+      screen.getByText(
+        'AI visual similarity is indicative only and does not establish GI status, official certification or product authenticity.',
+      ),
+    ).toBeInTheDocument();
+
+    // Regional Craft Highlights
+    expect(screen.getByRole('link', { name: /Explore Lucknow crafts/i })).toHaveAttribute(
+      'href',
+      '/districts/lucknow',
+    );
+    expect(screen.getByRole('link', { name: /Explore Varanasi crafts/i })).toHaveAttribute(
+      'href',
+      '/districts/varanasi',
+    );
+    expect(screen.getByRole('link', { name: /Explore Moradabad crafts/i })).toHaveAttribute(
+      'href',
+      '/districts/moradabad',
+    );
+    expect(screen.getByRole('link', { name: /Apply to Sell Your Craft/i })).toHaveAttribute(
+      'href',
+      '/artisan/apply',
+    );
+
+    // Provenance & Trust
+    expect(
+      screen.getByRole('heading', { level: 3, name: /ODOP is not statutory GI recognition/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', {
+        level: 3,
+        name: /Visual similarity is not proof of authenticity/i,
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { level: 3, name: /Certificate verification workflow/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Read Provenance Standards/i })).toHaveAttribute(
+      'href',
+      '/about#provenance-rules',
     );
   });
 });

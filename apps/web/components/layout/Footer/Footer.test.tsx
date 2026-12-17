@@ -24,7 +24,7 @@ describe('Footer component', () => {
       { name: 'Shopping Cart', href: '/cart' },
       { name: 'Craft Districts', href: '/districts' },
       { name: 'Craft Directory', href: '/crafts' },
-      { name: 'Provenance & Trust', href: '/provenance' },
+      { name: 'Provenance & Trust', href: '/about#provenance-rules' },
       { name: 'About CraftSure AI', href: '/about' },
       { name: 'Sell with Us', href: '/artisan/apply' },
       { name: 'My Orders', href: '/orders' },
