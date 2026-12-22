@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
+import { renderToString } from 'react-dom/server';
 import type { User } from '@supabase/supabase-js';
 import PlatformAdminLayout from './layout';
 import * as AuthContextModule from '@/lib/auth/AuthContext';
@@ -134,5 +135,44 @@ describe('PlatformAdminLayout Authorization Guard', () => {
 
     expect(screen.getByText('Platform Overview Content')).toBeInTheDocument();
     expect(screen.getByRole('navigation', { name: 'Platform Admin navigation' })).toBeInTheDocument();
+  });
+
+  it('produces identical initial markup between SSR (isLoading=false) and client hydration (isLoading=true)', () => {
+    const baseAuth = {
+      user: null,
+      session: null,
+      profile: null,
+      artisanProfile: null,
+      token: null,
+      profileError: null,
+      isAuthenticated: false,
+      syncSessionProfile: vi.fn(),
+      refreshProfile: vi.fn(),
+      signInWithGoogle: vi.fn(),
+      signOut: vi.fn(),
+    };
+
+    vi.spyOn(AuthContextModule, 'useAuth').mockReturnValueOnce({
+      ...baseAuth,
+      isLoading: false,
+    });
+    const ssrHtml = renderToString(
+      <PlatformAdminLayout>
+        <div>Secret Admin Content</div>
+      </PlatformAdminLayout>,
+    );
+
+    vi.spyOn(AuthContextModule, 'useAuth').mockReturnValueOnce({
+      ...baseAuth,
+      isLoading: true,
+    });
+    const clientInitialHtml = renderToString(
+      <PlatformAdminLayout>
+        <div>Secret Admin Content</div>
+      </PlatformAdminLayout>,
+    );
+
+    expect(ssrHtml).toBe(clientInitialHtml);
+    expect(ssrHtml).not.toContain('Secret Admin Content');
   });
 });

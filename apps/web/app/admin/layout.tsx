@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { AlertTriangle, Lock } from 'lucide-react';
@@ -18,16 +18,21 @@ export default function PlatformAdminLayout({
   const router = useRouter();
   const pathname = usePathname();
   const { user, profile, isLoading: authLoading, profileError, refreshProfile } = useAuth();
+  const [hasMounted, setHasMounted] = useState(false);
 
   useEffect(() => {
-    if (authLoading) return;
+    setHasMounted(true);
+  }, []);
+
+  useEffect(() => {
+    if (!hasMounted || authLoading) return;
     if (!user) {
       const safeReturn = sanitizeReturnUrl(pathname) ?? '/admin';
       router.replace(`/auth/sign-in?returnUrl=${encodeURIComponent(safeReturn)}`);
     }
-  }, [authLoading, user, router, pathname]);
+  }, [hasMounted, authLoading, user, router, pathname]);
 
-  if (authLoading) {
+  if (!hasMounted || authLoading) {
     return (
       <main id="main-content" className="container" style={{ padding: '64px 24px' }}>
         <div style={{ maxWidth: 680, margin: '0 auto', display: 'grid', gap: 16 }}>
