@@ -134,8 +134,8 @@ describe('Admin Verification & Audit API routes with Persistence', () => {
 
     expect(auditRes.status).toBe(200);
     expect(auditRes.body.ok).toBe(true);
-    expect(auditRes.body.data.length).toBeGreaterThan(0);
-    expect(auditRes.body.data[0].action).toBe('UPDATE_ARTISAN_VERIFICATION');
+    expect(auditRes.body.data.items.length).toBeGreaterThan(0);
+    expect(auditRes.body.data.items[0].action).toBe('UPDATE_ARTISAN_VERIFICATION');
   });
 
   it('rejects store_admin attempting to modify giAuthorizationStatus with 403 without mutating DB or creating audit logs', async () => {

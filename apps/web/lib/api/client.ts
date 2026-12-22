@@ -396,13 +396,9 @@ export interface AdminOrderItem {
   id: string;
   buyerId: string | null;
   buyerName: string;
-  buyerEmail: string;
-  buyerPhone: string;
   status: string;
   paymentMethod: string;
   paymentStatus: string;
-  razorpayOrderId: string | null;
-  razorpayPaymentId: string | null;
   totalInPaise: number;
   shippingCity: string;
   shippingState: string;
@@ -693,8 +689,16 @@ export const api = {
     return data;
   },
 
-  async getAdminAuditLogs(token: string): Promise<AdminAuditLogEntry[]> {
-    return fetchAuthenticated<AdminAuditLogEntry[]>(`${API_BASE}/admin/audit-logs`, {
+  async getAdminAuditLogs(
+    token: string,
+    params?: AdminAuditLogsQueryParams,
+  ): Promise<PaginatedResponse<AdminAuditLogEntry>> {
+    const url = new URL(`${API_BASE}/admin/audit-logs`);
+    if (params?.page !== undefined) url.searchParams.set('page', String(params.page));
+    if (params?.pageSize !== undefined) url.searchParams.set('pageSize', String(params.pageSize));
+    if (params?.entity && params.entity !== 'all') url.searchParams.set('entity', params.entity);
+    if (params?.q) url.searchParams.set('q', params.q);
+    return fetchAuthenticated<PaginatedResponse<AdminAuditLogEntry>>(url.toString(), {
       token,
     });
   },
@@ -1077,7 +1081,7 @@ export const api = {
     if (params?.pageSize !== undefined) {
       url.searchParams.set('pageSize', String(params.pageSize));
     }
-    if (params?.status !== undefined && params.status !== '') {
+    if (params?.status !== undefined) {
       url.searchParams.set('status', params.status);
     }
 
@@ -1303,6 +1307,134 @@ export const api = {
       { token },
     );
   },
+
+  // ── Phase 1.4.2: Platform Admin Workspace APIs ──────────────────────────────
+  async getAdminOverview(token: string): Promise<AdminOverviewResponse> {
+    return fetchAuthenticated<AdminOverviewResponse>(buildApiUrl('/admin/overview'), { token });
+  },
+
+  async getAdminUsers(
+    token: string,
+    params?: AdminUsersQueryParams,
+  ): Promise<PaginatedResponse<AdminUserDto>> {
+    const url = new URL(buildApiUrl('/admin/users'));
+    if (params?.page !== undefined) url.searchParams.set('page', String(params.page));
+    if (params?.pageSize !== undefined) url.searchParams.set('pageSize', String(params.pageSize));
+    if (params?.role !== undefined) url.searchParams.set('role', params.role);
+    if (params?.q !== undefined && params.q.trim() !== '') url.searchParams.set('q', params.q.trim());
+    return fetchAuthenticated<PaginatedResponse<AdminUserDto>>(url.toString(), { token });
+  },
+
+  async updateAdminUserRole(
+    userId: string,
+    role: UserRole,
+    token: string,
+  ): Promise<AdminUserDto> {
+    return fetchAuthenticated<AdminUserDto>(
+      buildApiUrl(`/admin/users/${encodeURIComponent(userId)}/role`),
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role }),
+        token,
+      },
+    );
+  },
+
+  async getAdminStores(
+    token: string,
+    params?: AdminStoresQueryParams,
+  ): Promise<PaginatedResponse<AdminStoreDto>> {
+    const url = new URL(buildApiUrl('/admin/stores'));
+    if (params?.page !== undefined) url.searchParams.set('page', String(params.page));
+    if (params?.pageSize !== undefined) url.searchParams.set('pageSize', String(params.pageSize));
+    if (params?.status !== undefined) {
+      url.searchParams.set('status', params.status);
+    }
+    return fetchAuthenticated<PaginatedResponse<AdminStoreDto>>(url.toString(), { token });
+  },
+
+  async getAdminCertificates(
+    token: string,
+    params?: AdminCertificatesQueryParams,
+  ): Promise<PaginatedResponse<AdminCertificateDto>> {
+    const url = new URL(buildApiUrl('/admin/certificates'));
+    if (params?.page !== undefined) url.searchParams.set('page', String(params.page));
+    if (params?.pageSize !== undefined) url.searchParams.set('pageSize', String(params.pageSize));
+    if (params?.status !== undefined) {
+      url.searchParams.set('status', params.status);
+    }
+    return fetchAuthenticated<PaginatedResponse<AdminCertificateDto>>(url.toString(), { token });
+  },
+
+  async getAdminSystemStatus(token: string): Promise<AdminSystemStatusDto> {
+    return fetchAuthenticated<AdminSystemStatusDto>(buildApiUrl('/admin/system-status'), {
+      token,
+    });
+  },
+
+  async getAdminStoreApplications(token: string): Promise<AdminStoreApplicationDto[]> {
+    return fetchAuthenticated<AdminStoreApplicationDto[]>(
+      buildApiUrl('/admin/store-applications'),
+      { token },
+    );
+  },
+
+  async decideAdminStoreApplication(
+    applicationId: string,
+    payload: { decision: 'approve' | 'reject' | 'changes_requested'; reviewNote?: string },
+    token: string,
+  ): Promise<{ application: AdminStoreApplicationDto; store: AdminStoreDto | null }> {
+    return fetchAuthenticated<{ application: AdminStoreApplicationDto; store: AdminStoreDto | null }>(
+      buildApiUrl(`/admin/store-applications/${encodeURIComponent(applicationId)}/decision`),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        token,
+      },
+    );
+  },
+
+  async updateAdminStoreStatus(
+    storeId: string,
+    payload: { status: 'approved' | 'suspended' | 'archived'; reason?: string },
+    token: string,
+  ): Promise<AdminStoreDto> {
+    return fetchAuthenticated<AdminStoreDto>(
+      buildApiUrl(`/admin/stores/${encodeURIComponent(storeId)}/status`),
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        token,
+      },
+    );
+  },
+
+  async syncAiProducts(token: string): Promise<Record<string, unknown>> {
+    return fetchAuthenticated<Record<string, unknown>>(buildApiUrl('/ai/sync-products'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+      token,
+    });
+  },
+
+  async reconcileExpiredAdminOrders(
+    token: string,
+    ttlMinutes = 30,
+  ): Promise<{ releasedOrderIds: string[] }> {
+    return fetchAuthenticated<{ releasedOrderIds: string[] }>(
+      buildApiUrl('/admin/orders/reconcile-expired'),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ttlMinutes }),
+        token,
+      },
+    );
+  },
 };
 
 export interface UpdateArtisanProfileInput {
@@ -1523,6 +1655,130 @@ export interface StoreAuthorizationSummary {
   readonly expiresAt: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
+}
+
+export interface AdminOverviewResponse {
+  readonly users: {
+    readonly total: number;
+    readonly byRole: {
+      readonly buyer: number;
+      readonly artisan: number;
+      readonly store_admin: number;
+      readonly platform_admin: number;
+    };
+  };
+  readonly stores: {
+    readonly total: number;
+    readonly approved: number;
+    readonly suspended: number;
+    readonly pending: number;
+  };
+  readonly storeApplications: {
+    readonly pending: number;
+  };
+  readonly artisans: {
+    readonly pendingVerification: number;
+  };
+  readonly products: {
+    readonly pendingModeration: number;
+    readonly active: number;
+  };
+  readonly orders: {
+    readonly total: number;
+    readonly confirmed: number;
+    readonly shipped: number;
+    readonly delivered: number;
+    readonly cancelled: number;
+  };
+}
+
+export interface AdminUserDto {
+  readonly id: string;
+  readonly email: string;
+  readonly displayName: string;
+  readonly role: UserRole;
+  readonly emailVerified: boolean;
+  readonly phoneVerified: boolean;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface AdminAuditLogsQueryParams {
+  readonly page?: number;
+  readonly pageSize?: number;
+  readonly entity?: string;
+  readonly q?: string;
+}
+
+export interface AdminUsersQueryParams {
+  readonly page?: number;
+  readonly pageSize?: number;
+  readonly role?: UserRole | 'all';
+  readonly q?: string;
+}
+
+export interface AdminStoreDto {
+  readonly id: string;
+  readonly slug: string;
+  readonly name: string;
+  readonly locationCity: string;
+  readonly locationState: string;
+  readonly status: 'pending' | 'approved' | 'changes_requested' | 'rejected' | 'suspended' | 'archived';
+  readonly applicationStatus: string | null;
+  readonly activeMemberCount: number;
+  readonly approvedAt: string | null;
+  readonly suspendedAt: string | null;
+  readonly createdAt: string;
+}
+
+export interface AdminStoresQueryParams {
+  readonly page?: number;
+  readonly pageSize?: number;
+  readonly status?: AdminStoreDto['status'] | 'all';
+}
+
+export interface AdminCertificateDto {
+  readonly id: string;
+  readonly certificateCode: string;
+  readonly productId: string;
+  readonly productTitle: string | null;
+  readonly artisanId: string;
+  readonly artisanShopName: string | null;
+  readonly verificationTier: VerificationTier;
+  readonly giAuthorizationStatus: GiAuthorizationStatus;
+  readonly status: 'active' | 'revoked';
+  readonly revocationReason: string | null;
+  readonly issuedAt: string;
+  readonly revokedAt: string | null;
+}
+
+export interface AdminCertificatesQueryParams {
+  readonly page?: number;
+  readonly pageSize?: number;
+  readonly status?: 'active' | 'revoked' | 'all';
+}
+
+export interface AdminSystemStatusDto {
+  readonly environment: string;
+  readonly aiServiceConfigured: boolean;
+  readonly razorpayConfigured: boolean;
+  readonly razorpayWebhookConfigured: boolean;
+  readonly supabaseConfigured: boolean;
+  readonly emailOtpConfigured: boolean;
+}
+
+export interface AdminStoreApplicationDto {
+  readonly id: string;
+  readonly applicantUserId: string;
+  readonly proposedSlug: string;
+  readonly proposedName: string;
+  readonly description: string;
+  readonly locationCity: string;
+  readonly locationState: string;
+  readonly status: 'pending' | 'approved' | 'changes_requested' | 'rejected';
+  readonly reviewNote: string | null;
+  readonly approvedStoreId: string | null;
+  readonly createdAt: string;
 }
 
 export const apiClient = api;

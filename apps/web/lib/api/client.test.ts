@@ -524,25 +524,30 @@ describe('Web API Client (apps/web/lib/api/client)', () => {
         ok: true,
         json: async () => ({
           ok: true,
-          data: [
-            {
-              id: 'log-01',
-              actorId: 'admin-uuid',
-              action: 'UPDATE_ARTISAN_VERIFICATION',
-              targetEntity: 'artisan_profile',
-              targetId: 'profile-uuid',
-              previousState: { approvalStatus: 'pending' },
-              newState: { approvalStatus: 'approved' },
-              timestamp: new Date().toISOString(),
-            },
-          ],
+          data: {
+            items: [
+              {
+                id: 'log-01',
+                actorId: 'admin-uuid',
+                action: 'UPDATE_ARTISAN_VERIFICATION',
+                targetEntity: 'artisan_profile',
+                targetId: 'profile-uuid',
+                previousState: { approvalStatus: 'pending' },
+                newState: { approvalStatus: 'approved' },
+                timestamp: new Date().toISOString(),
+              },
+            ],
+            total: 1,
+            page: 1,
+            pageSize: 20,
+          },
         }),
       } as Response);
 
       const logs = await api.getAdminAuditLogs('jwt-platform-admin');
-      expect(Array.isArray(logs)).toBe(true);
-      expect(logs[0]).toHaveProperty('actorId', 'admin-uuid');
-      expect(logs[0]).toHaveProperty('action', 'UPDATE_ARTISAN_VERIFICATION');
+      expect(logs.total).toBe(1);
+      expect(logs.items[0]).toHaveProperty('actorId', 'admin-uuid');
+      expect(logs.items[0]).toHaveProperty('action', 'UPDATE_ARTISAN_VERIFICATION');
     });
   });
 
@@ -1001,6 +1006,107 @@ describe('Web API Client (apps/web/lib/api/client)', () => {
         status: 409,
         code: 'MULTI_ARTISAN_ORDER_REQUIRES_ITEM_FULFILMENT',
       });
+    });
+  });
+
+  describe('Phase 1.4.2 Platform Admin API Client', () => {
+    it('fetches overview, users, stores, certificates, and system-status with query encoding and auth headers', async () => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ ok: true, data: { users: { total: 5 } } }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ ok: true, data: { items: [], total: 0, page: 2, pageSize: 10, hasNextPage: false } }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ ok: true, data: { items: [], total: 0, page: 1, pageSize: 20, hasNextPage: false } }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ ok: true, data: { items: [], total: 0, page: 1, pageSize: 20, hasNextPage: false } }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ ok: true, data: { environment: 'test', aiServiceConfigured: true } }),
+        } as Response);
+
+      await api.getAdminOverview('pa-jwt');
+      await api.getAdminUsers('pa-jwt', { page: 2, pageSize: 10, role: 'buyer', q: 'meera' });
+      await api.getAdminStores('pa-jwt', { status: 'suspended' });
+      await api.getAdminCertificates('pa-jwt', { status: 'active' });
+      await api.getAdminSystemStatus('pa-jwt');
+
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        1,
+        expect.stringMatching(/\/admin\/overview$/),
+        expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer pa-jwt' }) }),
+      );
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        2,
+        expect.stringMatching(/\/admin\/users\?page=2&pageSize=10&role=buyer&q=meera$/),
+        expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer pa-jwt' }) }),
+      );
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        3,
+        expect.stringMatching(/\/admin\/stores\?status=suspended$/),
+        expect.anything(),
+      );
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        4,
+        expect.stringMatching(/\/admin\/certificates\?status=active$/),
+        expect.anything(),
+      );
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        5,
+        expect.stringMatching(/\/admin\/system-status$/),
+        expect.anything(),
+      );
+    });
+
+    it('sends PATCH /admin/users/:id/role, POST /ai/sync-products, and POST /admin/orders/reconcile-expired', async () => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ ok: true, data: { id: 'u1', role: 'store_admin' } }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ ok: true, data: { indexedCount: 12 } }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ ok: true, data: { releasedOrderIds: ['ORD-1'] } }),
+        } as Response);
+
+      const user = await api.updateAdminUserRole('u1', 'store_admin', 'pa-jwt');
+      expect(user.role).toBe('store_admin');
+
+      const sync = await api.syncAiProducts('pa-jwt');
+      expect(sync['indexedCount']).toBe(12);
+
+      const rec = await api.reconcileExpiredAdminOrders('pa-jwt', 45);
+      expect(rec.releasedOrderIds).toEqual(['ORD-1']);
+
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        1,
+        expect.stringMatching(/\/admin\/users\/u1\/role$/),
+        expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ role: 'store_admin' }) }),
+      );
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        2,
+        expect.stringMatching(/\/ai\/sync-products$/),
+        expect.objectContaining({ method: 'POST', body: JSON.stringify({}) }),
+      );
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        3,
+        expect.stringMatching(/\/admin\/orders\/reconcile-expired$/),
+        expect.objectContaining({ method: 'POST', body: JSON.stringify({ ttlMinutes: 45 }) }),
+      );
     });
   });
 });
