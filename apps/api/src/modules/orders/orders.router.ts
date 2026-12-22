@@ -1,9 +1,18 @@
 import { Router } from 'express';
 import type { Request, Response } from 'express';
+import { createHash, randomUUID } from 'crypto';
 import { z } from 'zod';
 import { and, eq, desc, inArray } from 'drizzle-orm';
 import type { ApiResponse, Order, OrderLineItem, OrderStatus } from '@craftsure/shared-types';
-import { db, ordersTable, orderItemsTable, usersTable } from '../../database';
+import {
+  db,
+  ordersTable,
+  orderItemsTable,
+  usersTable,
+  artisanProfilesTable,
+  productsTable,
+  adminAuditLogsTable,
+} from '../../database';
 import { requireAuth } from '../../middleware/authenticate';
 import { requireExactRole } from '../../middleware/requireRole';
 import { createUserRateLimiter } from '../../middleware/rateLimit';
@@ -466,6 +475,394 @@ ordersRouter.get('/', requireAuth, async (req: Request, res: Response) => {
     data: filtered,
   });
 });
+
+const artisanOrderQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(50).default(20),
+  status: z
+    .enum(['pending', 'confirmed', 'shipped', 'delivered', 'cancelled', 'refunded', 'all'])
+    .default('all'),
+});
+
+const artisanOrderStatusSchema = z
+  .object({
+    status: z.enum(['shipped']),
+  })
+  .strict();
+
+export interface ArtisanOrderSummary {
+  readonly id: string;
+  readonly status: OrderStatus;
+  readonly paymentMethod: string;
+  readonly paymentStatus: 'pending' | 'paid' | 'failed' | 'refunded';
+  readonly shippingDestination: {
+    readonly recipientName: string;
+    readonly city: string;
+    readonly state: string;
+    readonly pincode: string;
+    readonly country: string;
+  };
+  readonly lineItems: OrderLineItem[];
+  readonly artisanSubtotalInPaise: number;
+  readonly isMultiArtisanOrder: boolean;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/**
+ * GET /api/orders/artisan/mine
+ * Lists orders containing at least one product owned by the authenticated approved artisan.
+ * Filters out other artisans' line items and omits sensitive buyer contact/payment PII.
+ */
+ordersRouter.get(
+  '/artisan/mine',
+  requireAuth,
+  requireExactRole('artisan'),
+  async (req: Request, res: Response) => {
+    const parsedQuery = artisanOrderQuerySchema.safeParse(req.query);
+    if (!parsedQuery.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid artisan order query parameters.',
+          details: parsedQuery.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const { page, pageSize, status } = parsedQuery.data;
+    const authUser = req.user!;
+
+    if (!isValidUuid(authUser.id)) {
+      res.status(403).json({
+        ok: false,
+        error: {
+          code: 'FORBIDDEN',
+          message: 'An approved artisan workshop profile is required to view artisan orders.',
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    try {
+      const [artisanProfile] = await db
+        .select()
+        .from(artisanProfilesTable)
+        .where(eq(artisanProfilesTable.userId, authUser.id));
+
+      if (!artisanProfile || artisanProfile.approvalStatus !== 'approved') {
+        res.status(403).json({
+          ok: false,
+          error: {
+            code: 'FORBIDDEN',
+            message: 'An approved artisan workshop profile is required to view artisan orders.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const ownedProducts = await db
+        .select({ id: productsTable.id })
+        .from(productsTable)
+        .where(eq(productsTable.artisanId, artisanProfile.id));
+
+      const ownedProductIds = new Set(ownedProducts.map((p) => p.id));
+      if (ownedProductIds.size === 0) {
+        res.json({
+          ok: true,
+          data: { items: [], total: 0, page, pageSize, hasNextPage: false },
+        });
+        return;
+      }
+
+      const matchingItems = await db
+        .select({ orderId: orderItemsTable.orderId })
+        .from(orderItemsTable)
+        .where(inArray(orderItemsTable.productId, Array.from(ownedProductIds)));
+
+      const matchingOrderIds = Array.from(new Set(matchingItems.map((i) => i.orderId)));
+      if (matchingOrderIds.length === 0) {
+        res.json({
+          ok: true,
+          data: { items: [], total: 0, page, pageSize, hasNextPage: false },
+        });
+        return;
+      }
+
+      const orderRows = await db
+        .select()
+        .from(ordersTable)
+        .where(inArray(ordersTable.id, matchingOrderIds))
+        .orderBy(desc(ordersTable.createdAt));
+
+      const filteredOrders =
+        status === 'all' ? orderRows : orderRows.filter((o) => o.status === status);
+
+      const total = filteredOrders.length;
+      const offset = (page - 1) * pageSize;
+      const pagedOrders = filteredOrders.slice(offset, offset + pageSize);
+      const pagedIds = pagedOrders.map((o) => o.id);
+
+      const allItemsForPage =
+        pagedIds.length > 0
+          ? await db
+              .select()
+              .from(orderItemsTable)
+              .where(inArray(orderItemsTable.orderId, pagedIds))
+          : [];
+
+      const itemsByOrder = new Map<string, typeof allItemsForPage>();
+      for (const item of allItemsForPage) {
+        const list = itemsByOrder.get(item.orderId) ?? [];
+        list.push(item);
+        itemsByOrder.set(item.orderId, list);
+      }
+
+      const summaries: ArtisanOrderSummary[] = pagedOrders.map((o) => {
+        const orderAllItems = itemsByOrder.get(o.id) ?? [];
+        const ownItems = orderAllItems.filter(
+          (i) => i.productId !== null && ownedProductIds.has(i.productId),
+        );
+        const isMultiArtisanOrder = orderAllItems.some(
+          (i) => i.productId === null || !ownedProductIds.has(i.productId),
+        );
+        const artisanSubtotalInPaise = ownItems.reduce(
+          (sum, i) => sum + i.snapshotPriceInPaise * i.quantity,
+          0,
+        );
+
+        return {
+          id: o.id,
+          status: o.status as OrderStatus,
+          paymentMethod: o.paymentMethod,
+          paymentStatus: o.paymentStatus as 'pending' | 'paid' | 'failed' | 'refunded',
+          shippingDestination: {
+            recipientName: o.buyerName,
+            city: o.shippingCity,
+            state: o.shippingState,
+            pincode: o.shippingPincode,
+            country: o.shippingCountry,
+          },
+          lineItems: ownItems.map((i) => ({
+            productId: i.productId ?? '',
+            quantity: i.quantity,
+            snapshotPriceInPaise: i.snapshotPriceInPaise,
+            snapshotTitle: i.snapshotTitle,
+            snapshotImageUrl: i.snapshotImageUrl,
+          })),
+          artisanSubtotalInPaise,
+          isMultiArtisanOrder,
+          createdAt: o.createdAt.toISOString(),
+          updatedAt: o.updatedAt.toISOString(),
+        };
+      });
+
+      res.json({
+        ok: true,
+        data: {
+          items: summaries,
+          total,
+          page,
+          pageSize,
+          hasNextPage: offset + pagedOrders.length < total,
+        },
+      });
+    } catch (err) {
+      console.error('[Artisan Orders Query Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to retrieve artisan orders.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+/**
+ * PATCH /api/orders/artisan/:id/status
+ * Allows an approved artisan to mark a single-artisan confirmed order as 'shipped'.
+ * Rejects multi-artisan orders with 409 Conflict until item-level fulfilment status exists.
+ */
+ordersRouter.patch(
+  '/artisan/:id/status',
+  requireAuth,
+  requireExactRole('artisan'),
+  async (req: Request, res: Response) => {
+    const parsed = artisanOrderStatusSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid artisan order status update payload.',
+          details: parsed.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const authUser = req.user!;
+    const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
+
+    if (!isValidUuid(authUser.id)) {
+      res.status(403).json({
+        ok: false,
+        error: {
+          code: 'FORBIDDEN',
+          message: 'An approved artisan workshop profile is required to update order status.',
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    try {
+      const [artisanProfile] = await db
+        .select()
+        .from(artisanProfilesTable)
+        .where(eq(artisanProfilesTable.userId, authUser.id));
+
+      if (!artisanProfile || artisanProfile.approvalStatus !== 'approved') {
+        res.status(403).json({
+          ok: false,
+          error: {
+            code: 'FORBIDDEN',
+            message: 'An approved artisan workshop profile is required to update order status.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const [existing] = await db.select().from(ordersTable).where(eq(ordersTable.id, id));
+      if (!existing) {
+        res.status(404).json({
+          ok: false,
+          error: { code: 'ORDER_NOT_FOUND', message: `Order "${id}" was not found.` },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const allItems = await db
+        .select()
+        .from(orderItemsTable)
+        .where(eq(orderItemsTable.orderId, id));
+
+      const ownedProducts = await db
+        .select({ id: productsTable.id })
+        .from(productsTable)
+        .where(eq(productsTable.artisanId, artisanProfile.id));
+      const ownedProductIds = new Set(ownedProducts.map((p) => p.id));
+
+      const hasOwnedItem = allItems.some(
+        (i) => i.productId !== null && ownedProductIds.has(i.productId),
+      );
+      if (!hasOwnedItem) {
+        res.status(403).json({
+          ok: false,
+          error: {
+            code: 'FORBIDDEN',
+            message: 'You do not have permission to update this order.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const isMultiArtisanOrder = allItems.some(
+        (i) => i.productId === null || !ownedProductIds.has(i.productId),
+      );
+      if (isMultiArtisanOrder) {
+        res.status(409).json({
+          ok: false,
+          error: {
+            code: 'MULTI_ARTISAN_ORDER_REQUIRES_ITEM_FULFILMENT',
+            message:
+              'Multi-artisan orders cannot be transitioned at the whole-order level by a single artisan.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      if (existing.status !== 'confirmed') {
+        res.status(400).json({
+          ok: false,
+          error: {
+            code: 'INVALID_ORDER_STATE',
+            message: `Order in status "${existing.status}" cannot be marked as shipped.`,
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      if (existing.paymentMethod !== 'cod' && existing.paymentStatus !== 'paid') {
+        res.status(400).json({
+          ok: false,
+          error: {
+            code: 'PAYMENT_REQUIRED',
+            message: 'Online orders cannot be marked shipped before payment is paid.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const targetAuditUuid = isValidUuid(id)
+        ? id
+        : (() => {
+            const hex = createHash('sha256').update(`order:${id}`).digest('hex');
+            return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+          })();
+
+      const updated = await db.transaction(async (tx) => {
+        const [row] = await tx
+          .update(ordersTable)
+          .set({ status: parsed.data.status, updatedAt: new Date() })
+          .where(and(eq(ordersTable.id, id), eq(ordersTable.status, 'confirmed')))
+          .returning();
+
+        if (!row) return null;
+
+        await tx.insert(adminAuditLogsTable).values({
+          id: randomUUID(),
+          actorId: authUser.id,
+          action: 'ARTISAN_SHIP_ORDER',
+          targetEntity: 'order',
+          targetId: targetAuditUuid,
+          previousState: JSON.stringify({ status: existing.status }),
+          newState: JSON.stringify({ status: row.status }),
+          ipAddress: req.ip ?? null,
+          userAgent: req.get('user-agent') ?? null,
+        });
+
+        return row;
+      });
+
+      if (!updated) {
+        res.status(409).json({
+          ok: false,
+          error: {
+            code: 'ORDER_STATE_CONFLICT',
+            message: 'Order state changed concurrently; please refresh and try again.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      res.json({
+        ok: true,
+        data: {
+          id: updated.id,
+          status: updated.status as OrderStatus,
+          updatedAt: updated.updatedAt.toISOString(),
+        },
+      });
+    } catch (err) {
+      console.error('[Artisan Order Status Update Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to update artisan order status.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
 
 /**
  * GET /api/orders/:id

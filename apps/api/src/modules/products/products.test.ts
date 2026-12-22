@@ -4,7 +4,11 @@ import { createApp } from '../../app';
 import { db } from '../../database';
 import { paymentsService, PaymentError } from '../payments/payments.service';
 import * as supabaseLib from '../../lib/supabase';
-import { productImageUploadRateLimit } from './products.router';
+import {
+  productImageUploadRateLimit,
+  productCreateRateLimit,
+  productUpdateRateLimit,
+} from './products.router';
 
 const sampleProductUuid = '10000000-0000-4000-8000-000000000001';
 const sampleDbRow = {
@@ -788,5 +792,73 @@ describe('Secure Product Image Uploads (B3)', () => {
     expect(artisan2Res.status).toBe(400);
     expect(artisan2Res.headers['ratelimit-remaining']).toBe('29');
     productImageUploadRateLimit.reset();
+  });
+
+  it('rejects buyer, store_admin, and platform_admin with 403 on artisan-only product routes', async () => {
+    for (const token of ['demo-buyer', 'demo-store-admin', 'demo-platform-admin']) {
+      const mineRes = await request(app)
+        .get('/api/products/mine')
+        .set('Authorization', `Bearer ${token}`);
+      expect(mineRes.status).toBe(403);
+
+      const createRes = await request(app)
+        .post('/api/products')
+        .set('Authorization', `Bearer ${token}`)
+        .send({});
+      expect(createRes.status).toBe(403);
+
+      const patchRes = await request(app)
+        .patch(`/api/products/${sampleProductUuid}`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({});
+      expect(patchRes.status).toBe(403);
+
+      const imgRes = await request(app)
+        .post(`/api/products/${sampleProductUuid}/images`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({});
+      expect(imgRes.status).toBe(403);
+
+      const reorderRes = await request(app)
+        .patch(`/api/products/${sampleProductUuid}/images/reorder`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({});
+      expect(reorderRes.status).toBe(403);
+    }
+  });
+
+  it('enforces per-user rate limit on POST /api/products and PATCH /api/products/:id', async () => {
+    productCreateRateLimit.reset();
+    productUpdateRateLimit.reset();
+
+    for (let i = 1; i <= 20; i += 1) {
+      const res = await request(app)
+        .post('/api/products')
+        .set('Authorization', 'Bearer demo-artisan')
+        .send({});
+      expect(res.status).toBe(400);
+    }
+    const blockedCreate = await request(app)
+      .post('/api/products')
+      .set('Authorization', 'Bearer demo-artisan')
+      .send({});
+    expect(blockedCreate.status).toBe(429);
+    expect(blockedCreate.body.error.code).toBe('RATE_LIMIT_EXCEEDED');
+    productCreateRateLimit.reset();
+
+    for (let i = 1; i <= 40; i += 1) {
+      const res = await request(app)
+        .patch(`/api/products/${sampleProductUuid}`)
+        .set('Authorization', 'Bearer demo-artisan')
+        .send({});
+      expect(res.status).toBe(400);
+    }
+    const blockedUpdate = await request(app)
+      .patch(`/api/products/${sampleProductUuid}`)
+      .set('Authorization', 'Bearer demo-artisan')
+      .send({});
+    expect(blockedUpdate.status).toBe(429);
+    expect(blockedUpdate.body.error.code).toBe('RATE_LIMIT_EXCEEDED');
+    productUpdateRateLimit.reset();
   });
 });

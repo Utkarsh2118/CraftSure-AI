@@ -1,0 +1,311 @@
+.shell {
+  display: flex;
+  min-height: 100vh;
+  background-color: var(--color-surface-0);
+  color: var(--color-text-primary);
+}
+
+/* ── Mobile Header ───────────────────────────────────────────────────────── */
+.mobileHeader {
+  display: none;
+}
+
+.backdrop {
+  display: none;
+}
+
+/* ── Sidebar ─────────────────────────────────────────────────────────────── */
+.sidebar {
+  width: 272px;
+  flex-shrink: 0;
+  background-color: var(--color-surface-1);
+  border-right: 1px solid var(--color-surface-2);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: var(--space-5);
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+}
+
+.sidebarTop {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.brandRow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.brandLockup {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.brandEyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--color-accent);
+}
+
+.brandTitle {
+  font-family: var(--font-display, Georgia, serif);
+  font-size: var(--text-xl);
+  font-weight: var(--font-weight-bold);
+  color: var(--color-text-primary);
+}
+
+.closeButton {
+  display: none;
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  color: var(--color-text-secondary);
+}
+
+.closeButton:hover {
+  background-color: var(--color-surface-2);
+  color: var(--color-text-primary);
+}
+
+.workshopCard {
+  background-color: #ffffff;
+  border: 1px solid var(--color-surface-2);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  box-shadow: var(--shadow-sm);
+}
+
+.workshopName {
+  font-family: var(--font-display, Georgia, serif);
+  font-size: var(--text-base);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+  margin: 0;
+  line-height: var(--leading-snug);
+}
+
+.workshopLocation {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  margin: 0;
+}
+
+.workshopBadges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+/* ── Navigation ──────────────────────────────────────────────────────────── */
+.navList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.navItem {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-3);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-secondary);
+  text-decoration: none;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.navItem:hover {
+  background-color: var(--color-surface-2);
+  color: var(--color-text-primary);
+}
+
+.navItemActive {
+  background-color: var(--color-brand);
+  color: var(--color-text-inverse);
+}
+
+.navItemActive:hover {
+  background-color: var(--color-brand-dark);
+  color: var(--color-text-inverse);
+}
+
+.navItemDisabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.navItemDisabled:hover {
+  background-color: transparent;
+  color: var(--color-text-secondary);
+}
+
+.navLabel {
+  flex: 1;
+}
+
+.soonTag {
+  font-size: 11px;
+  font-weight: var(--font-weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 6px;
+  border-radius: var(--radius-full);
+  background-color: var(--color-surface-2);
+  color: var(--color-text-secondary);
+}
+
+/* ── Footer / Logout ─────────────────────────────────────────────────────── */
+.sidebarFooter {
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-surface-2);
+}
+
+.logoutButton {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-primary);
+  background-color: #ffffff;
+  border: 1px solid var(--color-surface-3);
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.logoutButton:hover:not(:disabled) {
+  background-color: var(--color-error-light);
+  border-color: var(--color-error);
+  color: var(--color-error);
+}
+
+.logoutButton:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* ── Main Content ────────────────────────────────────────────────────────── */
+.main {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-8);
+}
+
+.contentInner {
+  max-width: 1080px;
+  margin-inline: auto;
+}
+
+/* ── Responsive (Tablet / Mobile) ────────────────────────────────────────── */
+@media (max-width: 900px) {
+  .shell {
+    flex-direction: column;
+  }
+
+  .mobileHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    background-color: var(--color-surface-1);
+    border-bottom: 1px solid var(--color-surface-2);
+    position: sticky;
+    top: 0;
+    z-index: 30;
+  }
+
+  .menuButton {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--space-2);
+    border-radius: var(--radius-md);
+    color: var(--color-text-primary);
+  }
+
+  .menuButton:hover {
+    background-color: var(--color-surface-2);
+  }
+
+  .mobileBrand {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-2);
+  }
+
+  .brandMark {
+    font-family: var(--font-display, Georgia, serif);
+    font-weight: var(--font-weight-bold);
+    font-size: var(--text-lg);
+    color: var(--color-text-primary);
+  }
+
+  .brandSub {
+    font-size: var(--text-xs);
+    font-weight: var(--font-weight-semibold);
+    color: var(--color-accent);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+
+  .backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background-color: rgba(28, 24, 20, 0.45);
+    z-index: 40;
+  }
+
+  .sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 50;
+    transform: translateX(-100%);
+    transition: transform var(--transition-base);
+    box-shadow: var(--shadow-lg);
+  }
+
+  .sidebarOpen {
+    transform: translateX(0);
+  }
+
+  .closeButton {
+    display: inline-flex;
+  }
+
+  .main {
+    padding: var(--space-5) var(--space-4);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar,
+  .navItem,
+  .logoutButton {
+    transition: none;
+  }
+}

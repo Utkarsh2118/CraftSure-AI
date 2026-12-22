@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import express from 'express';
 import type { Request, Response } from 'express';
 import request from 'supertest';
-import { requireRole } from './requireRole';
+import { requireRole, requireExactRole } from './requireRole';
 import type { UserRole } from '@craftsure/shared-types';
 
 describe('requireRole middleware', () => {
@@ -70,4 +70,42 @@ describe('requireRole middleware', () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ ok: true, data: 'access_granted' });
   });
+});
+
+describe('requireExactRole middleware', () => {
+  function createExactApp(allowed: UserRole[], userRole?: UserRole) {
+    const app = express();
+    app.use(express.json());
+    app.use((req: Request, _res: Response, next) => {
+      if (userRole) {
+        req.user = { id: 'test-user', email: 'test@example.com', role: userRole };
+      }
+      next();
+    });
+    app.get('/exact', requireExactRole(...allowed), (_req: Request, res: Response) => {
+      res.json({ ok: true, data: 'exact_granted' });
+    });
+    return app;
+  }
+
+  it('rejects unauthenticated requests with 401', async () => {
+    const res = await request(createExactApp(['artisan'])).get('/exact');
+    expect(res.status).toBe(401);
+  });
+
+  it('allows exact matching role', async () => {
+    const res = await request(createExactApp(['artisan'], 'artisan')).get('/exact');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, data: 'exact_granted' });
+  });
+
+  it.each(['buyer', 'store_admin', 'platform_admin'] as UserRole[])(
+    'rejects non-artisan role %s on artisan-only route with 403',
+    async (role) => {
+      const res = await request(createExactApp(['artisan'], role)).get('/exact');
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('FORBIDDEN');
+      expect(res.body.error.message).toContain('required role');
+    },
+  );
 });

@@ -22,7 +22,7 @@ import type {
   ProductImage,
 } from '@craftsure/shared-types';
 import { requireAuth } from '../../middleware/authenticate';
-import { requireRole } from '../../middleware/requireRole';
+import { requireExactRole } from '../../middleware/requireRole';
 import { createUserRateLimiter } from '../../middleware/rateLimit';
 import { supabaseStorageClient, PRODUCT_IMAGES_BUCKET } from '../../lib/supabase';
 import {
@@ -671,10 +671,22 @@ export async function fetchLatestProductModerationNotes(
  * GET /api/products/mine
  * Lists all products owned by the authenticated approved artisan (including draft/pending/rejected).
  */
+export const productCreateRateLimit = createUserRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 20,
+  message: 'Too many product creation attempts. Please wait a few minutes before trying again.',
+});
+
+export const productUpdateRateLimit = createUserRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 40,
+  message: 'Too many product update attempts. Please wait a few minutes before trying again.',
+});
+
 productsRouter.get(
   '/mine',
   requireAuth,
-  requireRole('artisan'),
+  requireExactRole('artisan'),
   async (req: Request, res: Response) => {
     const authUser = req.user;
     if (!authUser) {
@@ -749,7 +761,8 @@ productsRouter.get(
 productsRouter.post(
   '/',
   requireAuth,
-  requireRole('artisan'),
+  requireExactRole('artisan'),
+  productCreateRateLimit,
   async (req: Request, res: Response) => {
     const authUser = req.user;
     if (!authUser) {
@@ -877,7 +890,8 @@ productsRouter.post(
 productsRouter.patch(
   '/:id',
   requireAuth,
-  requireRole('artisan'),
+  requireExactRole('artisan'),
+  productUpdateRateLimit,
   async (req: Request, res: Response) => {
     const authUser = req.user;
     if (!authUser) {
@@ -1211,7 +1225,7 @@ export const productImageUploadRateLimit = createUserRateLimiter({
 productsRouter.post(
   '/:id/images',
   requireAuth,
-  requireRole('artisan'),
+  requireExactRole('artisan'),
   productImageUploadRateLimit,
   async (req: Request, res: Response) => {
     const authUser = req.user;
@@ -1489,7 +1503,7 @@ productsRouter.post(
 productsRouter.patch(
   '/:id/images/reorder',
   requireAuth,
-  requireRole('artisan'),
+  requireExactRole('artisan'),
   async (req: Request, res: Response) => {
     const authUser = req.user;
     if (!authUser) {
@@ -1600,7 +1614,7 @@ productsRouter.patch(
 productsRouter.delete(
   '/:id/images/:imageId',
   requireAuth,
-  requireRole('artisan'),
+  requireExactRole('artisan'),
   async (req: Request, res: Response) => {
     const authUser = req.user;
     if (!authUser) {

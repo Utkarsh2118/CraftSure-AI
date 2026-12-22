@@ -851,4 +851,156 @@ describe('Web API Client (apps/web/lib/api/client)', () => {
       );
     });
   });
+
+  describe('Artisan Studio Profile & Order API client methods', () => {
+    it('calls PATCH /artisans/me with only allowlisted editable fields and Authorization header', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          data: {
+            id: 'art-1',
+            userId: 'u-1',
+            shopName: 'Kashi Weavers',
+            bio: 'Updated bio',
+            location: { city: 'Varanasi', state: 'Uttar Pradesh' },
+            craftSpecializations: ['banarasi-silk'],
+            approvalStatus: 'approved',
+            approvalNote: null,
+            verificationTier: 'master_craftsperson',
+            giAuthorizationStatus: 'none',
+            createdAt: '2026-12-01T00:00:00.000Z',
+            updatedAt: '2026-12-10T00:00:00.000Z',
+          },
+        }),
+      } as Response);
+
+      const updated = await api.updateMyArtisanProfile(
+        {
+          bio: 'Updated bio',
+          locationCity: 'Varanasi',
+          craftSpecializations: ['banarasi-silk'],
+        },
+        'artisan-jwt',
+      );
+
+      expect(updated.bio).toBe('Updated bio');
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringMatching(/\/artisans\/me$/),
+        expect.objectContaining({
+          method: 'PATCH',
+          headers: expect.objectContaining({
+            Authorization: 'Bearer artisan-jwt',
+            'Content-Type': 'application/json',
+          }),
+          body: JSON.stringify({
+            bio: 'Updated bio',
+            locationCity: 'Varanasi',
+            craftSpecializations: ['banarasi-silk'],
+          }),
+        }),
+      );
+    });
+
+    it('calls GET /orders/artisan/mine with encoded query parameters', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          data: {
+            items: [
+              {
+                id: 'CS-UP-2026-100001',
+                status: 'confirmed',
+                paymentMethod: 'cod',
+                paymentStatus: 'pending',
+                shippingDestination: {
+                  recipientName: 'Ananya Sharma',
+                  city: 'Prayagraj',
+                  state: 'Uttar Pradesh',
+                  pincode: '211001',
+                  country: 'India',
+                },
+                lineItems: [],
+                artisanSubtotalInPaise: 285000,
+                isMultiArtisanOrder: false,
+                createdAt: '2026-12-10T00:00:00.000Z',
+                updatedAt: '2026-12-10T00:00:00.000Z',
+              },
+            ],
+            total: 1,
+            page: 2,
+            pageSize: 10,
+            hasNextPage: false,
+          },
+        }),
+      } as Response);
+
+      const res = await api.getArtisanOrders('artisan-jwt', {
+        page: 2,
+        pageSize: 10,
+        status: 'confirmed',
+      });
+
+      expect(res.items).toHaveLength(1);
+      expect(res.total).toBe(1);
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringMatching(/\/orders\/artisan\/mine\?page=2&pageSize=10&status=confirmed$/),
+        expect.objectContaining({
+          headers: expect.objectContaining({ Authorization: 'Bearer artisan-jwt' }),
+        }),
+      );
+    });
+
+    it('calls PATCH /orders/artisan/:id/status and propagates 409 MULTI_ARTISAN_ORDER_REQUIRES_ITEM_FULFILMENT', async () => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            ok: true,
+            data: {
+              id: 'CS-UP-2026-100001',
+              status: 'shipped',
+              updatedAt: '2026-12-10T01:00:00.000Z',
+            },
+          }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 409,
+          json: async () => ({
+            ok: false,
+            error: {
+              code: 'MULTI_ARTISAN_ORDER_REQUIRES_ITEM_FULFILMENT',
+              message:
+                'Multi-artisan orders cannot be transitioned at the whole-order level by a single artisan.',
+            },
+          }),
+        } as Response);
+
+      const okRes = await api.updateArtisanOrderStatus(
+        'CS-UP-2026-100001',
+        { status: 'shipped' },
+        'artisan-jwt',
+      );
+      expect(okRes.status).toBe('shipped');
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        1,
+        expect.stringMatching(/\/orders\/artisan\/CS-UP-2026-100001\/status$/),
+        expect.objectContaining({
+          method: 'PATCH',
+          headers: expect.objectContaining({ Authorization: 'Bearer artisan-jwt' }),
+          body: JSON.stringify({ status: 'shipped' }),
+        }),
+      );
+
+      await expect(
+        api.updateArtisanOrderStatus('CS-UP-2026-MULTI', { status: 'shipped' }, 'artisan-jwt'),
+      ).rejects.toMatchObject({
+        status: 409,
+        code: 'MULTI_ARTISAN_ORDER_REQUIRES_ITEM_FULFILMENT',
+      });
+    });
+  });
 });

@@ -1041,7 +1041,107 @@ export const api = {
       },
     );
   },
+
+  // ── Phase 1.2 Step 2A: Artisan Studio Profile & Orders API ──────────────────
+  async updateMyArtisanProfile(
+    payload: UpdateArtisanProfileInput,
+    token: string,
+  ): Promise<ArtisanProfile> {
+    const sanitizedBody: UpdateArtisanProfileInput = {
+      ...(payload.bio !== undefined ? { bio: payload.bio } : {}),
+      ...(payload.clusterOrVillage !== undefined
+        ? { clusterOrVillage: payload.clusterOrVillage }
+        : {}),
+      ...(payload.locationCity !== undefined ? { locationCity: payload.locationCity } : {}),
+      ...(payload.craftSpecializations !== undefined
+        ? { craftSpecializations: payload.craftSpecializations }
+        : {}),
+    };
+
+    return fetchAuthenticated<ArtisanProfile>(buildApiUrl('/artisans/me'), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(sanitizedBody),
+      token,
+    });
+  },
+
+  async getArtisanOrders(
+    token: string,
+    params?: ArtisanOrderQueryParams,
+  ): Promise<ArtisanOrdersResponse> {
+    const url = new URL(buildApiUrl('/orders/artisan/mine'));
+    if (params?.page !== undefined) {
+      url.searchParams.set('page', String(params.page));
+    }
+    if (params?.pageSize !== undefined) {
+      url.searchParams.set('pageSize', String(params.pageSize));
+    }
+    if (params?.status !== undefined && params.status !== '') {
+      url.searchParams.set('status', params.status);
+    }
+
+    return fetchAuthenticated<ArtisanOrdersResponse>(url.toString(), {
+      token,
+    });
+  },
+
+  async updateArtisanOrderStatus(
+    id: string,
+    payload: { status: 'shipped' },
+    token: string,
+  ): Promise<ArtisanOrderStatusUpdateResponse> {
+    return fetchAuthenticated<ArtisanOrderStatusUpdateResponse>(
+      buildApiUrl(`/orders/artisan/${encodeURIComponent(id)}/status`),
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: payload.status }),
+        token,
+      },
+    );
+  },
 };
+
+export interface UpdateArtisanProfileInput {
+  readonly bio?: string | undefined;
+  readonly clusterOrVillage?: string | null | undefined;
+  readonly locationCity?: string | undefined;
+  readonly craftSpecializations?: string[] | undefined;
+}
+
+export interface ArtisanOrderSummary {
+  readonly id: string;
+  readonly status: Order['status'];
+  readonly paymentMethod: string;
+  readonly paymentStatus: 'pending' | 'paid' | 'failed' | 'refunded';
+  readonly shippingDestination: {
+    readonly recipientName: string;
+    readonly city: string;
+    readonly state: string;
+    readonly pincode: string;
+    readonly country: string;
+  };
+  readonly lineItems: Order['lineItems'];
+  readonly artisanSubtotalInPaise: number;
+  readonly isMultiArtisanOrder: boolean;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface ArtisanOrderQueryParams {
+  readonly page?: number | undefined;
+  readonly pageSize?: number | undefined;
+  readonly status?: string | undefined;
+}
+
+export type ArtisanOrdersResponse = PaginatedResponse<ArtisanOrderSummary>;
+
+export interface ArtisanOrderStatusUpdateResponse {
+  readonly id: string;
+  readonly status: Order['status'];
+  readonly updatedAt: string;
+}
 
 export const apiClient = api;
 export default api;
