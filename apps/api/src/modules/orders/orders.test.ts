@@ -392,10 +392,15 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
     expect(crossUserGetRes.status).toBe(403);
     expect(crossUserGetRes.body.error.code).toBe('FORBIDDEN');
 
-    // Admin can view per role hierarchy
-    const adminGetRes = await request(app)
+    // Platform admin can view; store_admin is restricted to store-scoped endpoints
+    const storeAdminGetRes = await request(app)
       .get(`/api/orders/${orderId}`)
       .set('Authorization', 'Bearer demo-store-admin');
+    expect(storeAdminGetRes.status).toBe(403);
+
+    const adminGetRes = await request(app)
+      .get(`/api/orders/${orderId}`)
+      .set('Authorization', 'Bearer demo-platform-admin');
     expect(adminGetRes.status).toBe(200);
     expect(adminGetRes.body.data.id).toBe(orderId);
   });

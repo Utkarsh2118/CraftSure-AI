@@ -42,7 +42,7 @@ describe('Admin Verification & Audit API routes with Persistence', () => {
     const selfArtisanId = 'artisan-store-admin-self';
     const selfArtisanProfile: ArtisanProfile = {
       id: selfArtisanId,
-      userId: 'user-store-admin-01', // Matches demo-store-admin user ID
+      userId: 'user-platform-admin-01', // Matches demo-platform-admin user ID
       shopName: 'Curator Secret Guild',
       bio: 'Administrator personal workshop',
       districtId: 'dist-lucknow',
@@ -61,7 +61,7 @@ describe('Admin Verification & Audit API routes with Persistence', () => {
 
     const res = await request(app)
       .post(`/api/admin/verifications/${selfArtisanId}/decision`)
-      .set('Authorization', 'Bearer demo-store-admin')
+      .set('Authorization', 'Bearer demo-platform-admin')
       .send({
         approvalStatus: 'approved',
       });
@@ -77,7 +77,7 @@ describe('Admin Verification & Audit API routes with Persistence', () => {
   it('rejects invalid review decision payload with 400', async () => {
     const res = await request(app)
       .post('/api/admin/verifications/artisan-lucknow-01/decision')
-      .set('Authorization', 'Bearer demo-store-admin')
+      .set('Authorization', 'Bearer demo-platform-admin')
       .send({
         verificationTier: 'invalid-tier-name',
       });
@@ -90,7 +90,7 @@ describe('Admin Verification & Audit API routes with Persistence', () => {
   it('returns 404 when deciding on non-existent artisan', async () => {
     const res = await request(app)
       .post('/api/admin/verifications/artisan-non-existent/decision')
-      .set('Authorization', 'Bearer demo-store-admin')
+      .set('Authorization', 'Bearer demo-platform-admin')
       .send({
         approvalStatus: 'approved',
       });
@@ -103,7 +103,7 @@ describe('Admin Verification & Audit API routes with Persistence', () => {
   it('allows store_admin to approve and review verificationTier without modifying GI authorization', async () => {
     const listRes = await request(app)
       .get('/api/admin/verifications')
-      .set('Authorization', 'Bearer demo-store-admin');
+      .set('Authorization', 'Bearer demo-platform-admin');
 
     expect(listRes.status).toBe(200);
     expect(listRes.body.ok).toBe(true);
@@ -112,7 +112,7 @@ describe('Admin Verification & Audit API routes with Persistence', () => {
     // Store admin reviews approvalStatus and verificationTier without sending giAuthorizationStatus
     const decisionRes = await request(app)
       .post('/api/admin/verifications/artisan-lucknow-01/decision')
-      .set('Authorization', 'Bearer demo-store-admin')
+      .set('Authorization', 'Bearer demo-platform-admin')
       .send({
         approvalStatus: 'approved',
         verificationTier: 'master_craftsperson',
@@ -124,7 +124,7 @@ describe('Admin Verification & Audit API routes with Persistence', () => {
     expect(decisionRes.body.data.artisan.approvalStatus).toBe('approved');
     expect(decisionRes.body.data.artisan.verificationTier).toBe('master_craftsperson');
     expect(decisionRes.body.data.audit.action).toBe('UPDATE_ARTISAN_VERIFICATION');
-    expect(decisionRes.body.data.audit.actorId).toBe('user-store-admin-01');
+    expect(decisionRes.body.data.audit.actorId).toBe('user-platform-admin-01');
     expect(decisionRes.body.data.audit.targetId).toBe('artisan-lucknow-01');
 
     // Platform admin checks audit logs
@@ -200,7 +200,6 @@ describe('Admin Verification & Audit API routes with Persistence', () => {
     expect(res.status).toBe(403);
     expect(res.body.ok).toBe(false);
     expect(res.body.error.code).toBe('FORBIDDEN');
-    expect(res.body.error.message).toContain('Only platform administrators can modify statutory GI authorization status');
 
     // CRITICAL: Must NOT invoke DB transaction, mutate cached state, or write audit logs
     expect(txSpy).not.toHaveBeenCalled();
@@ -387,7 +386,7 @@ describe('Admin Verification & Audit API routes with Persistence', () => {
 
     const res = await request(app)
       .post(`/api/admin/verifications/${targetProfileUuid}/decision`)
-      .set('Authorization', 'Bearer demo-store-admin')
+      .set('Authorization', 'Bearer demo-platform-admin')
       .send({
         approvalStatus: 'approved',
         approvalNote: 'All documentation verified against GI registry.',
@@ -475,7 +474,7 @@ describe('Admin Verification & Audit API routes with Persistence', () => {
 
     const res = await request(app)
       .post(`/api/admin/verifications/${targetProfileUuid}/decision`)
-      .set('Authorization', 'Bearer demo-store-admin')
+      .set('Authorization', 'Bearer demo-platform-admin')
       .send({
         approvalStatus: 'rejected',
         approvalNote: 'Failed cluster physical audit.',
@@ -606,7 +605,7 @@ describe('Admin Verification & Audit API routes with Persistence', () => {
 
     const res = await request(app)
       .post(`/api/admin/verifications/${unpersistedProfileUuid}/decision`)
-      .set('Authorization', 'Bearer demo-store-admin')
+      .set('Authorization', 'Bearer demo-platform-admin')
       .send({
         approvalStatus: 'approved',
       });
@@ -676,7 +675,7 @@ describe('Admin Verification & Audit API routes with Persistence', () => {
 
     const res = await request(app)
       .post(`/api/admin/verifications/${targetProfileUuid}/decision`)
-      .set('Authorization', 'Bearer demo-store-admin')
+      .set('Authorization', 'Bearer demo-platform-admin')
       .send({
         approvalStatus: 'approved',
       });
@@ -716,8 +715,8 @@ describe('Admin Verification & Audit API routes with Persistence', () => {
               {
                 id: adminUuid,
                 email: 'admin@craftsure.ai',
-                role: 'store_admin',
-                displayName: 'Store Admin',
+                role: 'platform_admin',
+                displayName: 'Platform Admin',
                 avatarUrl: null,
                 createdAt: new Date(),
                 updatedAt: new Date(),
@@ -819,7 +818,7 @@ describe('Admin Product Moderation API (B2)', () => {
   it('requires a rejection reason when rejecting a product', async () => {
     const res = await request(app)
       .patch(`/api/admin/products/${productUuid}/moderate`)
-      .set('Authorization', 'Bearer demo-store-admin')
+      .set('Authorization', 'Bearer demo-platform-admin')
       .send({ decision: 'reject', reason: '' });
 
     expect(res.status).toBe(400);
@@ -925,7 +924,7 @@ describe('Admin Product Moderation API (B2)', () => {
 
     const res = await request(app)
       .patch(`/api/admin/products/${productUuid}/moderate`)
-      .set('Authorization', 'Bearer demo-store-admin')
+      .set('Authorization', 'Bearer demo-platform-admin')
       .send({ decision: 'approve', reason: 'Verified craft details.' });
 
     expect(res.status).toBe(200);
@@ -1032,7 +1031,7 @@ describe('Admin Product Moderation API (B2)', () => {
 
     const res = await request(app)
       .patch(`/api/admin/products/${productUuid}/moderate`)
-      .set('Authorization', 'Bearer demo-store-admin')
+      .set('Authorization', 'Bearer demo-platform-admin')
       .send({ decision: 'reject', reason: 'Missing fabric composition details.' });
 
     expect(res.status).toBe(200);
@@ -1100,7 +1099,7 @@ describe('Phase D1 & D2 Admin Orders and Provenance Certificates API', () => {
 
     const adminRes = await request(app)
       .get('/api/admin/orders')
-      .set('Authorization', 'Bearer demo-store-admin');
+      .set('Authorization', 'Bearer demo-platform-admin');
 
     expect(adminRes.status).toBe(200);
     expect(adminRes.body.data.summary.totalOrders).toBe(1);
@@ -1124,7 +1123,7 @@ describe('Phase D1 & D2 Admin Orders and Provenance Certificates API', () => {
 
     const res = await request(app)
       .patch('/api/admin/orders/CS-UP-2026-100002/status')
-      .set('Authorization', 'Bearer demo-store-admin')
+      .set('Authorization', 'Bearer demo-platform-admin')
       .send({ status: 'shipped' });
 
     expect(res.status).toBe(400);
@@ -1158,7 +1157,7 @@ describe('Phase D1 & D2 Admin Orders and Provenance Certificates API', () => {
 
     const res = await request(app)
       .post(`/api/admin/products/${productUuid}/certificate`)
-      .set('Authorization', 'Bearer demo-store-admin');
+      .set('Authorization', 'Bearer demo-platform-admin');
 
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('INELIGIBLE_FOR_CERTIFICATE');
@@ -1232,7 +1231,7 @@ describe('Phase D1 & D2 Admin Orders and Provenance Certificates API', () => {
 
     const res = await request(app)
       .post(`/api/admin/products/${productUuid}/certificate`)
-      .set('Authorization', 'Bearer demo-store-admin');
+      .set('Authorization', 'Bearer demo-platform-admin');
 
     expect(res.status).toBe(201);
     expect(res.body.ok).toBe(true);
@@ -1281,7 +1280,7 @@ describe('Phase D1 & D2 Admin Orders and Provenance Certificates API', () => {
 
       const res = await request(app)
         .patch('/api/admin/orders/CS-UP-2026-100003/status')
-        .set('Authorization', 'Bearer demo-store-admin')
+        .set('Authorization', 'Bearer demo-platform-admin')
         .send({ status: nextStatus });
 
       expect(res.status).toBe(400);
@@ -1325,7 +1324,7 @@ describe('Phase D1 & D2 Admin Orders and Provenance Certificates API', () => {
 
     const res = await request(app)
       .patch('/api/admin/orders/CS-UP-2026-100004/status')
-      .set('Authorization', 'Bearer demo-store-admin')
+      .set('Authorization', 'Bearer demo-platform-admin')
       .send({ status: 'cancelled' });
 
     expect(res.status).toBe(409);
@@ -1422,7 +1421,7 @@ describe('Phase D1 & D2 Admin Orders and Provenance Certificates API', () => {
                   },
                   artisan: {
                     id: artisanProfileUuid,
-                    userId: 'user-store-admin-01',
+                    userId: 'user-platform-admin-01',
                     shopName: 'Admin Self Workshop',
                     approvalStatus: 'approved',
                   },
@@ -1440,7 +1439,7 @@ describe('Phase D1 & D2 Admin Orders and Provenance Certificates API', () => {
 
     const res = await request(app)
       .post(`/api/admin/products/${productUuid}/certificate`)
-      .set('Authorization', 'Bearer demo-store-admin');
+      .set('Authorization', 'Bearer demo-platform-admin');
 
     expect(res.status).toBe(403);
     expect(res.body.ok).toBe(false);
@@ -1497,7 +1496,7 @@ describe('Phase D1 & D2 Admin Orders and Provenance Certificates API', () => {
 
     const res = await request(app)
       .post(`/api/admin/products/${productUuid}/certificate`)
-      .set('Authorization', 'Bearer demo-store-admin');
+      .set('Authorization', 'Bearer demo-platform-admin');
 
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe('CERTIFICATE_EXISTS');
@@ -1556,7 +1555,7 @@ describe('Phase D1 & D2 Admin Orders and Provenance Certificates API', () => {
 
     const res = await request(app)
       .post(`/api/admin/products/${productUuid}/certificate`)
-      .set('Authorization', 'Bearer demo-store-admin');
+      .set('Authorization', 'Bearer demo-platform-admin');
 
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe('CERTIFICATE_EXISTS');
@@ -1606,11 +1605,11 @@ describe('Phase D1 & D2 Admin Orders and Provenance Certificates API', () => {
 
     const res1 = await request(app)
       .patch('/api/admin/orders/CS-UP-2026-100005/status')
-      .set('Authorization', 'Bearer demo-store-admin')
+      .set('Authorization', 'Bearer demo-platform-admin')
       .send({ status: 'confirmed' });
     const res2 = await request(app)
       .patch('/api/admin/orders/CS-UP-2026-100005/status')
-      .set('Authorization', 'Bearer demo-store-admin')
+      .set('Authorization', 'Bearer demo-platform-admin')
       .send({ status: 'confirmed' });
 
     expect(res1.status).toBe(200);
@@ -1665,7 +1664,7 @@ describe('Phase D1 & D2 Admin Orders and Provenance Certificates API', () => {
 
     const res = await request(app)
       .patch('/api/admin/orders/CS-UP-2026-100006/status')
-      .set('Authorization', 'Bearer demo-store-admin')
+      .set('Authorization', 'Bearer demo-platform-admin')
       .send({ status: 'cancelled' });
 
     expect(res.status).toBe(409);

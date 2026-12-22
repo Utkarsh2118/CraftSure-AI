@@ -11,7 +11,7 @@ import type {
   GiAuthorizationStatus,
 } from '@craftsure/shared-types';
 import { requireAuth } from '../../middleware/authenticate';
-import { requireRole } from '../../middleware/requireRole';
+import { requireExactRole } from '../../middleware/requireRole';
 import { artisansMap } from '../artisans';
 import {
   db,
@@ -24,6 +24,9 @@ import {
   orderItemsTable,
   provenanceCertificatesTable,
   craftDefinitionsTable,
+  storesTable,
+  storeApplicationsTable,
+  storeMembersTable,
 } from '../../database';
 import {
   mapDbRowToProduct,
@@ -76,7 +79,7 @@ const decisionSchema = z.object({
 adminRouter.get(
   '/verifications',
   requireAuth,
-  requireRole('store_admin'),
+  requireExactRole('platform_admin'),
   async (_req: Request, res: Response) => {
     try {
       const dbProfiles = await db
@@ -147,7 +150,7 @@ adminRouter.get(
 adminRouter.post(
   '/verifications/:id/decision',
   requireAuth,
-  requireRole('store_admin'),
+  requireExactRole('platform_admin'),
   async (req: Request, res: Response) => {
     const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
     const adminUser = req.user!;
@@ -420,7 +423,7 @@ adminRouter.post(
 adminRouter.get(
   '/audit-logs',
   requireAuth,
-  requireRole('platform_admin'),
+  requireExactRole('platform_admin'),
   async (_req: Request, res: Response) => {
     try {
       const dbLogs = await db
@@ -481,7 +484,7 @@ const productModerationDecisionSchema = z
 adminRouter.get(
   '/products',
   requireAuth,
-  requireRole('store_admin'),
+  requireExactRole('platform_admin'),
   async (req: Request, res: Response) => {
     const parsedQuery = productModerationQuerySchema.safeParse(req.query);
     if (!parsedQuery.success) {
@@ -553,7 +556,7 @@ adminRouter.get(
 adminRouter.patch(
   '/products/:id/moderate',
   requireAuth,
-  requireRole('store_admin'),
+  requireExactRole('platform_admin'),
   async (req: Request, res: Response) => {
     const adminUser = req.user;
     if (!adminUser) {
@@ -720,7 +723,7 @@ adminRouter.patch(
 adminRouter.post(
   '/orders/reconcile-expired',
   requireAuth,
-  requireRole('store_admin'),
+  requireExactRole('platform_admin'),
   async (req: Request, res: Response) => {
     const ttlSchema = z.object({
       ttlMinutes: z.coerce.number().int().min(5).max(1440).default(30),
@@ -798,7 +801,7 @@ const ALLOWED_ORDER_TRANSITIONS: Record<string, ReadonlySet<string>> = {
 adminRouter.get(
   '/orders',
   requireAuth,
-  requireRole('store_admin'),
+  requireExactRole('platform_admin'),
   async (req: Request, res: Response) => {
     const querySchema = z.object({
       status: z
@@ -910,7 +913,7 @@ adminRouter.get(
 adminRouter.patch(
   '/orders/:id/status',
   requireAuth,
-  requireRole('store_admin'),
+  requireExactRole('platform_admin'),
   async (req: Request, res: Response) => {
     const adminUser = req.user!;
     const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
@@ -1070,7 +1073,7 @@ adminRouter.patch(
 adminRouter.post(
   '/products/:id/certificate',
   requireAuth,
-  requireRole('store_admin'),
+  requireExactRole('platform_admin'),
   async (req: Request, res: Response) => {
     const adminUser = req.user!;
     const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
@@ -1275,7 +1278,7 @@ adminRouter.post(
 adminRouter.post(
   '/certificates/:id/revoke',
   requireAuth,
-  requireRole('store_admin'),
+  requireExactRole('platform_admin'),
   async (req: Request, res: Response) => {
     const adminUser = req.user!;
     const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
@@ -1354,6 +1357,309 @@ adminRouter.post(
       res.status(500).json({
         ok: false,
         error: { code: 'DATABASE_ERROR', message: 'Failed to revoke provenance certificate.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+// ── Platform Admin Store Onboarding & Governance (Phase 1.3.4) ───────────────
+
+adminRouter.get(
+  '/store-applications',
+  requireAuth,
+  requireExactRole('platform_admin'),
+  async (_req: Request, res: Response) => {
+    try {
+      const rows = await db
+        .select()
+        .from(storeApplicationsTable)
+        .orderBy(desc(storeApplicationsTable.createdAt));
+      res.json({ ok: true, data: rows });
+    } catch (err) {
+      console.error('[Admin Store Applications Query Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to load store applications.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+const storeAppDecisionSchema = z
+  .object({
+    decision: z.enum(['approve', 'reject', 'changes_requested']),
+    reviewNote: z.string().trim().max(1000).optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.decision !== 'approve' && (!val.reviewNote || val.reviewNote.length < 3)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['reviewNote'],
+        message: 'A review note (at least 3 characters) is required for rejection or changes.',
+      });
+    }
+  });
+
+adminRouter.post(
+  '/store-applications/:id/decision',
+  requireAuth,
+  requireExactRole('platform_admin'),
+  async (req: Request, res: Response) => {
+    const adminUser = req.user!;
+    const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
+    if (!isValidUuid(id)) {
+      res.status(400).json({
+        ok: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Invalid store application ID.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const parsed = storeAppDecisionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid store application decision payload.',
+          details: parsed.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    try {
+      const result = await db.transaction(async (tx) => {
+        const [appRow] = await tx
+          .select()
+          .from(storeApplicationsTable)
+          .where(eq(storeApplicationsTable.id, id))
+          .for('update');
+
+        if (!appRow) {
+          return { status: 404 as const, code: 'NOT_FOUND', message: 'Store application not found.' };
+        }
+        if (appRow.applicantUserId === adminUser.id) {
+          return {
+            status: 403 as const,
+            code: 'FORBIDDEN',
+            message: 'Administrators cannot review their own store application.',
+          };
+        }
+        if (appRow.status !== 'pending') {
+          return {
+            status: 409 as const,
+            code: 'CONFLICT',
+            message: 'Store application has already been reviewed.',
+          };
+        }
+
+        const actorUuid = isValidUuid(adminUser.id)
+          ? adminUser.id
+          : '00000000-0000-4000-a000-000000000001';
+        const now = new Date();
+
+        if (parsed.data.decision !== 'approve') {
+          const [updatedApp] = await tx
+            .update(storeApplicationsTable)
+            .set({
+              status: parsed.data.decision === 'reject' ? 'rejected' : 'changes_requested',
+              reviewedByAdminId: actorUuid,
+              reviewNote: parsed.data.reviewNote ?? null,
+              reviewedAt: now,
+              updatedAt: now,
+            })
+            .where(and(eq(storeApplicationsTable.id, id), eq(storeApplicationsTable.status, 'pending')))
+            .returning();
+
+          await tx.insert(adminAuditLogsTable).values({
+            id: randomUUID(),
+            actorId: actorUuid,
+            action:
+              parsed.data.decision === 'reject'
+                ? 'REJECT_STORE_APPLICATION'
+                : 'REQUEST_CHANGES_STORE_APPLICATION',
+            targetEntity: 'store_application',
+            targetId: id,
+            previousState: JSON.stringify({ status: 'pending' }),
+            newState: JSON.stringify({
+              status: updatedApp!.status,
+              reviewNote: parsed.data.reviewNote ?? null,
+            }),
+          });
+
+          return { status: 200 as const, data: { application: updatedApp, store: null } };
+        }
+
+        const [createdStore] = await tx
+          .insert(storesTable)
+          .values({
+            slug: appRow.proposedSlug,
+            name: appRow.proposedName,
+            description: appRow.description,
+            districtId: appRow.districtId,
+            locationCity: appRow.locationCity,
+            locationState: appRow.locationState,
+            status: 'approved',
+            createdByUserId: appRow.applicantUserId,
+            reviewedByAdminId: actorUuid,
+            approvedAt: now,
+          })
+          .returning();
+
+        // Assign initial owner membership WITHOUT modifying global users.role
+        await tx.insert(storeMembersTable).values({
+          storeId: createdStore!.id,
+          userId: appRow.applicantUserId,
+          memberRole: 'owner',
+          status: 'active',
+          invitedByUserId: actorUuid,
+          acceptedAt: now,
+        });
+
+        const [updatedApp] = await tx
+          .update(storeApplicationsTable)
+          .set({
+            status: 'approved',
+            reviewedByAdminId: actorUuid,
+            reviewNote: parsed.data.reviewNote ?? null,
+            approvedStoreId: createdStore!.id,
+            reviewedAt: now,
+            updatedAt: now,
+          })
+          .where(and(eq(storeApplicationsTable.id, id), eq(storeApplicationsTable.status, 'pending')))
+          .returning();
+
+        await tx.insert(adminAuditLogsTable).values({
+          id: randomUUID(),
+          actorId: actorUuid,
+          storeId: createdStore!.id,
+          action: 'APPROVE_STORE_APPLICATION',
+          targetEntity: 'store_application',
+          targetId: id,
+          previousState: JSON.stringify({ status: 'pending' }),
+          newState: JSON.stringify({
+            status: 'approved',
+            storeId: createdStore!.id,
+            ownerUserId: appRow.applicantUserId,
+          }),
+        });
+
+        return { status: 200 as const, data: { application: updatedApp, store: createdStore } };
+      });
+
+      if (result.status !== 200) {
+        res.status(result.status).json({
+          ok: false,
+          error: { code: result.code, message: result.message },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      res.json({ ok: true, data: result.data });
+    } catch (err) {
+      console.error('[Admin Store Application Decision Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to process store application decision.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+const storeStatusSchema = z
+  .object({
+    status: z.enum(['approved', 'suspended', 'archived']),
+    reason: z.string().trim().min(3).max(500).optional(),
+  })
+  .strict();
+
+adminRouter.patch(
+  '/stores/:storeId/status',
+  requireAuth,
+  requireExactRole('platform_admin'),
+  async (req: Request, res: Response) => {
+    const adminUser = req.user!;
+    const storeId = typeof req.params['storeId'] === 'string' ? req.params['storeId'] : '';
+    if (!isValidUuid(storeId)) {
+      res.status(400).json({
+        ok: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Invalid storeId.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const parsed = storeStatusSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid store status payload.',
+          details: parsed.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    try {
+      const updated = await db.transaction(async (tx) => {
+        const [existing] = await tx
+          .select()
+          .from(storesTable)
+          .where(eq(storesTable.id, storeId))
+          .for('update');
+
+        if (!existing) {
+          return null;
+        }
+
+        const actorUuid = isValidUuid(adminUser.id)
+          ? adminUser.id
+          : '00000000-0000-4000-a000-000000000001';
+        const now = new Date();
+
+        const [saved] = await tx
+          .update(storesTable)
+          .set({
+            status: parsed.data.status,
+            suspensionReason:
+              parsed.data.status === 'suspended' ? (parsed.data.reason ?? null) : null,
+            suspendedAt: parsed.data.status === 'suspended' ? now : existing.suspendedAt,
+            updatedAt: now,
+          })
+          .where(eq(storesTable.id, storeId))
+          .returning();
+
+        await tx.insert(adminAuditLogsTable).values({
+          id: randomUUID(),
+          actorId: actorUuid,
+          storeId,
+          action: 'UPDATE_STORE_STATUS',
+          targetEntity: 'store',
+          targetId: storeId,
+          previousState: JSON.stringify({ status: existing.status }),
+          newState: JSON.stringify({ status: parsed.data.status, reason: parsed.data.reason ?? null }),
+        });
+
+        return saved!;
+      });
+
+      if (!updated) {
+        res.status(404).json({
+          ok: false,
+          error: { code: 'STORE_NOT_FOUND', message: 'Store not found.' },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      res.json({ ok: true, data: updated });
+    } catch (err) {
+      console.error('[Admin Store Status Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to update store status.' },
       } satisfies ApiResponse<never>);
     }
   },

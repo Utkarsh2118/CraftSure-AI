@@ -16,7 +16,7 @@ import {
   craftDefinitionsTable,
 } from '../../database';
 import { requireAuth } from '../../middleware/authenticate';
-import { requireRole } from '../../middleware/requireRole';
+import { requireExactRole } from '../../middleware/requireRole';
 import { fetchImagesForProducts, mapDbRowToProduct } from '../products/products.router';
 
 export const aiRouter: Router = Router();
@@ -331,7 +331,7 @@ aiRouter.post('/visual-search', async (req: Request, res: Response) => {
 aiRouter.post(
   '/sync-products',
   requireAuth,
-  requireRole('store_admin'),
+  requireExactRole('platform_admin'),
   async (_req: Request, res: Response) => {
     try {
       const rows = await db

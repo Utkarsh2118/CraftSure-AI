@@ -43,7 +43,9 @@ describe('Role-Based Auth Routing (apps/web/lib/auth/routing)', () => {
       expect(resolvePostAuthRoute({ role: 'artisan', artisanStatus: 'approved' })).toBe(
         '/artisan/dashboard',
       );
-      expect(resolvePostAuthRoute({ role: 'store_admin', artisanStatus: null })).toBe('/admin');
+      expect(resolvePostAuthRoute({ role: 'store_admin', artisanStatus: null })).toBe(
+        '/store/dashboard',
+      );
       expect(resolvePostAuthRoute({ role: 'platform_admin', artisanStatus: null })).toBe('/admin');
     });
 

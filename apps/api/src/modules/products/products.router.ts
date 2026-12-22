@@ -12,6 +12,7 @@ import {
   inArray,
   isNull,
   lte,
+  ne,
   or,
   sql,
 } from 'drizzle-orm';
@@ -369,6 +370,7 @@ productsRouter.get('/', async (req: Request, res: Response) => {
   try {
     const conditions = [
       eq(productsTable.status, 'active'),
+      ne(productsTable.ownerType, 'store'),
       or(isNull(productsTable.artisanId), eq(artisanProfilesTable.approvalStatus, 'approved')),
     ];
 
@@ -1893,6 +1895,7 @@ productsRouter.get('/:id', async (req: Request, res: Response) => {
           and(
             eq(productsTable.id, id),
             eq(productsTable.status, 'active'),
+            ne(productsTable.ownerType, 'store'),
             or(isNull(productsTable.artisanId), eq(artisanProfilesTable.approvalStatus, 'approved')),
           ),
         );

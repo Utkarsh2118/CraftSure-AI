@@ -25,7 +25,7 @@ describe('Migration 0007 Buyer Phone OTP Foundation', () => {
   };
 
   it('registers migration 0007 after 0006 in _journal.json without altering prior entries', () => {
-    expect(journal.entries.map((e) => `${e.idx}:${e.tag}`)).toEqual([
+    expect(journal.entries.slice(0, 8).map((e) => `${e.idx}:${e.tag}`)).toEqual([
       '0:0000_wise_randall_flagg',
       '1:0001_add_orders',
       '2:0002_add_razorpay_fields',

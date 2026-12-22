@@ -26,7 +26,7 @@ export const ordersMap = new Map<string, Order>();
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const isValidUuid = (id?: string): id is string => typeof id === 'string' && UUID_REGEX.test(id);
-const isAdminRole = (role?: string): boolean => role === 'store_admin' || role === 'platform_admin';
+const isAdminRole = (role?: string): boolean => role === 'platform_admin';
 
 const addressSchema = z.object({
   line1: z.string().min(3),

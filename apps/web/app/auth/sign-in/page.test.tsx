@@ -120,7 +120,7 @@ describe('SignInPage Role-Based Routing (apps/web/app/auth/sign-in/page)', () =>
     });
   });
 
-  it('routes store_admin and platform_admin to /admin', async () => {
+  it('routes store_admin to /store/dashboard and platform_admin to /admin', async () => {
     for (const role of ['store_admin', 'platform_admin'] as const) {
       mockPush.mockReset();
       mockSignInSession(role);
@@ -130,8 +130,9 @@ describe('SignInPage Role-Based Routing (apps/web/app/auth/sign-in/page)', () =>
       await user.type(screen.getByLabelText(/^password$/i), 'StrongPass123!');
       await user.click(screen.getByRole('button', { name: /^sign in$/i }));
 
+      const expectedRoute = role === 'platform_admin' ? '/admin' : '/store/dashboard';
       await waitFor(() => {
-        expect(mockPush).toHaveBeenCalledWith('/admin');
+        expect(mockPush).toHaveBeenCalledWith(expectedRoute);
       });
       unmount();
     }

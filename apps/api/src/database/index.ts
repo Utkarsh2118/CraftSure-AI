@@ -24,4 +24,10 @@ export {
   orderItems as orderItemsTable,
   provenanceCertificates as provenanceCertificatesTable,
   otpChallenges as otpChallengesTable,
+  stores as storesTable,
+  storeApplications as storeApplicationsTable,
+  storeMembers as storeMembersTable,
+  artisanStoreAuthorizations as artisanStoreAuthorizationsTable,
+  storeProducts as storeProductsTable,
+  storeInventoryLedger as storeInventoryLedgerTable,
 } from '../db/schema';

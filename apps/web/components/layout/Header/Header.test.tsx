@@ -205,7 +205,7 @@ describe('Header component', () => {
     }
   });
 
-  it('shows Admin and hides Sell with Us and Artisan Studio for store_admin and platform_admin', () => {
+  it('shows Admin for platform_admin and Store Studio for store_admin while hiding Sell with Us and Artisan Studio', () => {
     for (const role of ['store_admin', 'platform_admin'] as const) {
       vi.spyOn(AuthContextModule, 'useAuth').mockReturnValue({
         user: null,
@@ -229,17 +229,30 @@ describe('Header component', () => {
 
       const { unmount } = render(<Header />);
 
-      expect(screen.getByRole('link', { name: 'Admin' })).toHaveAttribute('href', '/admin');
+      if (role === 'platform_admin') {
+        expect(screen.getByRole('link', { name: 'Admin' })).toHaveAttribute('href', '/admin');
+        expect(screen.queryByRole('link', { name: 'Store Studio' })).not.toBeInTheDocument();
+      } else {
+        expect(screen.getByRole('link', { name: 'Store Studio' })).toHaveAttribute(
+          'href',
+          '/store/dashboard',
+        );
+        expect(screen.queryByRole('link', { name: 'Admin' })).not.toBeInTheDocument();
+      }
       expect(screen.queryByRole('link', { name: 'Sell with Us' })).not.toBeInTheDocument();
       expect(screen.queryByRole('link', { name: 'Artisan Studio' })).not.toBeInTheDocument();
       expect(screen.getByText('Curator')).toBeInTheDocument();
 
       fireEvent.click(screen.getByRole('button', { name: 'Open menu' }));
       const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
-      expect(within(mobileNav).getByRole('link', { name: 'Admin' })).toHaveAttribute(
-        'href',
-        '/admin',
-      );
+      if (role === 'platform_admin') {
+        expect(within(mobileNav).getByRole('link', { name: 'Admin' })).toHaveAttribute(
+          'href',
+          '/admin',
+        );
+      } else {
+        expect(within(mobileNav).queryByRole('link', { name: 'Admin' })).not.toBeInTheDocument();
+      }
 
       unmount();
     }

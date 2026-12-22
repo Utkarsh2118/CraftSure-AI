@@ -4,12 +4,14 @@ import {
   uuid,
   text,
   integer,
+  bigint,
   boolean,
   timestamp,
   pgEnum,
   index,
   uniqueIndex,
   check,
+  foreignKey,
 } from 'drizzle-orm/pg-core';
 
 // ── Enums ─────────────────────────────────────────────────────────────────────
@@ -83,6 +85,31 @@ export const orderStatusEnum = pgEnum('order_status', [
 ]);
 
 export const craftTypeEnum = pgEnum('craft_type', ['chikankari', 'zardozi', 'kashida', 'phulkari']);
+
+export const storeStatusEnum = pgEnum('store_status', [
+  'pending',
+  'approved',
+  'changes_requested',
+  'rejected',
+  'suspended',
+  'archived',
+]);
+
+export const storeApplicationStatusEnum = pgEnum('store_application_status', [
+  'pending',
+  'approved',
+  'changes_requested',
+  'rejected',
+]);
+
+export const storeMemberRoleEnum = pgEnum('store_member_role', ['owner', 'manager', 'staff']);
+
+export const storeMemberStatusEnum = pgEnum('store_member_status', [
+  'pending_invite',
+  'active',
+  'inactive',
+  'revoked',
+]);
 
 // ── Users ─────────────────────────────────────────────────────────────────────
 
@@ -258,12 +285,118 @@ export const artisanProfiles = pgTable(
   }),
 );
 
+// ── Stores & Store Applications (Phase 1.3.3) ─────────────────────────────────
+
+export const stores = pgTable(
+  'stores',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    slug: text('slug').notNull().unique(),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    districtId: uuid('district_id').references(() => districts.id, { onDelete: 'restrict' }),
+    locationCity: text('location_city').notNull(),
+    locationState: text('location_state').notNull().default('Uttar Pradesh'),
+    status: storeStatusEnum('status').notNull().default('pending'),
+    createdByUserId: uuid('created_by_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    reviewedByAdminId: uuid('reviewed_by_admin_id').references(() => users.id, {
+      onDelete: 'restrict',
+    }),
+    suspensionReason: text('suspension_reason'),
+    approvedAt: timestamp('approved_at', { withTimezone: true }),
+    suspendedAt: timestamp('suspended_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    slugIdx: uniqueIndex('stores_slug_idx').on(table.slug),
+    statusIdx: index('stores_status_idx').on(table.status),
+    districtIdx: index('stores_district_idx').on(table.districtId),
+    nameLengthCheck: check('stores_name_length_check', sql`char_length(trim(${table.name})) >= 2`),
+  }),
+);
+
+export const storeApplications = pgTable(
+  'store_applications',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    applicantUserId: uuid('applicant_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    proposedSlug: text('proposed_slug').notNull(),
+    proposedName: text('proposed_name').notNull(),
+    description: text('description').notNull().default(''),
+    districtId: uuid('district_id').references(() => districts.id, { onDelete: 'restrict' }),
+    locationCity: text('location_city').notNull(),
+    locationState: text('location_state').notNull().default('Uttar Pradesh'),
+    status: storeApplicationStatusEnum('status').notNull().default('pending'),
+    reviewedByAdminId: uuid('reviewed_by_admin_id').references(() => users.id, {
+      onDelete: 'restrict',
+    }),
+    reviewNote: text('review_note'),
+    approvedStoreId: uuid('approved_store_id').references(() => stores.id, {
+      onDelete: 'restrict',
+    }),
+    reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pendingSlugUniqueIdx: uniqueIndex('store_applications_pending_slug_uidx')
+      .on(table.proposedSlug)
+      .where(sql`${table.status} = 'pending'`),
+    pendingApplicantUniqueIdx: uniqueIndex('store_applications_pending_applicant_uidx')
+      .on(table.applicantUserId)
+      .where(sql`${table.status} = 'pending'`),
+    statusIdx: index('store_applications_status_idx').on(table.status),
+    applicantIdx: index('store_applications_applicant_idx').on(table.applicantUserId),
+    nameLengthCheck: check(
+      'store_applications_name_length_check',
+      sql`char_length(trim(${table.proposedName})) >= 2`,
+    ),
+  }),
+);
+
+export const storeMembers = pgTable(
+  'store_members',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    storeId: uuid('store_id')
+      .notNull()
+      .references(() => stores.id, { onDelete: 'restrict' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    memberRole: storeMemberRoleEnum('member_role').notNull(),
+    status: storeMemberStatusEnum('status').notNull().default('pending_invite'),
+    invitedByUserId: uuid('invited_by_user_id').references(() => users.id, {
+      onDelete: 'restrict',
+    }),
+    acceptedAt: timestamp('accepted_at', { withTimezone: true }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    storeUserUniqueIdx: uniqueIndex('store_members_store_user_uidx').on(
+      table.storeId,
+      table.userId,
+    ),
+    userStatusIdx: index('store_members_user_status_idx').on(table.userId, table.status),
+    storeStatusIdx: index('store_members_store_status_idx').on(table.storeId, table.status),
+  }),
+);
+
 // ── Products ──────────────────────────────────────────────────────────────────
 
 export const products = pgTable(
   'products',
   {
     id: uuid('id').primaryKey().defaultRandom(),
+    ownerType: text('owner_type').notNull().default('legacy_unowned'),
+    ownerStoreId: uuid('owner_store_id').references(() => stores.id, { onDelete: 'restrict' }),
     artisanId: uuid('artisan_id').references(() => artisanProfiles.id, { onDelete: 'cascade' }),
     craftDefinitionId: uuid('craft_definition_id').references(() => craftDefinitions.id, {
       onDelete: 'restrict',
@@ -307,6 +440,14 @@ export const products = pgTable(
     districtIdx: index('products_district_idx').on(table.districtId),
     categoryStatusIdx: index('products_category_status_idx').on(table.category, table.status),
     priceIdx: index('products_price_idx').on(table.priceInPaise),
+    ownerTypeStoreIdx: index('products_owner_type_store_idx').on(
+      table.ownerType,
+      table.ownerStoreId,
+    ),
+    ownershipIntegrityCheck: check(
+      'products_ownership_integrity_check',
+      sql`(${table.ownerType} = 'artisan' AND ${table.artisanId} IS NOT NULL AND ${table.ownerStoreId} IS NULL) OR (${table.ownerType} = 'store' AND ${table.ownerStoreId} IS NOT NULL AND ${table.artisanId} IS NULL) OR (${table.ownerType} = 'legacy_unowned' AND ${table.artisanId} IS NULL AND ${table.ownerStoreId} IS NULL)`,
+    ),
   }),
 );
 
@@ -354,11 +495,13 @@ export const adminAuditLogs = pgTable(
     newState: text('new_state').notNull(),
     ipAddress: text('ip_address'),
     userAgent: text('user_agent'),
+    storeId: uuid('store_id').references(() => stores.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
     targetIdx: index('admin_audit_target_idx').on(table.targetEntity, table.targetId),
     actorIdx: index('admin_audit_actor_idx').on(table.actorId),
+    storeIdx: index('admin_audit_store_idx').on(table.storeId, table.createdAt),
   }),
 );
 
@@ -427,6 +570,160 @@ export const orders = pgTable(
   }),
 );
 
+// ── Artisan-Store Authorizations, Store Products & Inventory Ledger ──────────
+
+export const artisanStoreAuthorizations = pgTable(
+  'artisan_store_authorizations',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    artisanId: uuid('artisan_id')
+      .notNull()
+      .references(() => artisanProfiles.id, { onDelete: 'restrict' }),
+    storeId: uuid('store_id')
+      .notNull()
+      .references(() => stores.id, { onDelete: 'restrict' }),
+    productId: uuid('product_id').references(() => products.id, { onDelete: 'restrict' }),
+    status: text('status').notNull().default('pending_artisan_consent'),
+    initiatedByRole: text('initiated_by_role').notNull(),
+    artisanConsentedAt: timestamp('artisan_consented_at', { withTimezone: true }),
+    artisanConsentActorId: uuid('artisan_consent_actor_id').references(() => users.id, {
+      onDelete: 'restrict',
+    }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    revocationReason: text('revocation_reason'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    idStoreUniqueIdx: uniqueIndex('artisan_store_auth_id_store_uidx').on(table.id, table.storeId),
+    activeScopeUniqueIdx: uniqueIndex('artisan_store_auth_active_scope_uidx')
+      .on(
+        table.artisanId,
+        table.storeId,
+        sql`COALESCE(${table.productId}, '00000000-0000-0000-0000-000000000000'::uuid)`,
+      )
+      .where(sql`${table.status} IN ('pending_artisan_consent', 'active')`),
+    storeStatusIdx: index('artisan_store_auth_store_status_idx').on(table.storeId, table.status),
+    artisanStatusIdx: index('artisan_store_auth_artisan_status_idx').on(
+      table.artisanId,
+      table.status,
+    ),
+    statusCheck: check(
+      'artisan_store_auth_status_check',
+      sql`${table.status} IN ('pending_artisan_consent', 'active', 'rejected', 'revoked', 'expired')`,
+    ),
+    initiatorCheck: check(
+      'artisan_store_auth_initiator_check',
+      sql`${table.initiatedByRole} IN ('artisan', 'platform_admin')`,
+    ),
+    consentCheck: check(
+      'artisan_store_auth_consent_check',
+      sql`${table.status} <> 'active' OR (${table.artisanConsentedAt} IS NOT NULL AND ${table.artisanConsentActorId} IS NOT NULL)`,
+    ),
+  }),
+);
+
+export const storeProducts = pgTable(
+  'store_products',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    storeId: uuid('store_id')
+      .notNull()
+      .references(() => stores.id, { onDelete: 'restrict' }),
+    productId: uuid('product_id')
+      .notNull()
+      .references(() => products.id, { onDelete: 'restrict' }),
+    authorizationId: uuid('authorization_id'),
+    listingStatus: text('listing_status').notNull().default('draft'),
+    storePriceInPaise: integer('store_price_in_paise').notNull(),
+    stockCount: integer('stock_count').notNull().default(0),
+    sku: text('sku'),
+    isFeatured: boolean('is_featured').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    storeProductUniqueIdx: uniqueIndex('store_products_store_product_uidx').on(
+      table.storeId,
+      table.productId,
+    ),
+    storeStatusIdx: index('store_products_store_status_idx').on(
+      table.storeId,
+      table.listingStatus,
+    ),
+    productStatusIdx: index('store_products_product_status_idx').on(
+      table.productId,
+      table.listingStatus,
+    ),
+    authStoreFk: foreignKey({
+      name: 'store_products_auth_store_fk',
+      columns: [table.authorizationId, table.storeId],
+      foreignColumns: [artisanStoreAuthorizations.id, artisanStoreAuthorizations.storeId],
+    }).onDelete('restrict'),
+    listingStatusCheck: check(
+      'store_products_listing_status_check',
+      sql`${table.listingStatus} IN ('draft', 'active', 'paused', 'out_of_stock', 'archived')`,
+    ),
+    pricePositiveCheck: check(
+      'store_products_price_positive_check',
+      sql`${table.storePriceInPaise} > 0`,
+    ),
+    stockNonNegativeCheck: check(
+      'store_products_stock_non_negative_check',
+      sql`${table.stockCount} >= 0`,
+    ),
+  }),
+);
+
+export const storeInventoryLedger = pgTable(
+  'store_inventory_ledger',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    storeProductId: uuid('store_product_id')
+      .notNull()
+      .references(() => storeProducts.id, { onDelete: 'restrict' }),
+    storeId: uuid('store_id')
+      .notNull()
+      .references(() => stores.id, { onDelete: 'restrict' }),
+    actorUserId: uuid('actor_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    delta: integer('delta').notNull(),
+    previousStock: integer('previous_stock').notNull(),
+    newStock: integer('new_stock').notNull(),
+    reason: text('reason').notNull(),
+    referenceOrderId: text('reference_order_id').references(() => orders.id, {
+      onDelete: 'restrict',
+    }),
+    idempotencyKey: text('idempotency_key').unique(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    listingCreatedIdx: index('store_inventory_ledger_listing_created_idx').on(
+      table.storeProductId,
+      table.createdAt,
+    ),
+    storeCreatedIdx: index('store_inventory_ledger_store_created_idx').on(
+      table.storeId,
+      table.createdAt,
+    ),
+    deltaNonZeroCheck: check('store_inventory_ledger_delta_nonzero_check', sql`${table.delta} <> 0`),
+    prevNonNegativeCheck: check(
+      'store_inventory_ledger_prev_non_negative_check',
+      sql`${table.previousStock} >= 0`,
+    ),
+    newNonNegativeCheck: check(
+      'store_inventory_ledger_new_non_negative_check',
+      sql`${table.newStock} >= 0`,
+    ),
+    reasonCheck: check(
+      'store_inventory_ledger_reason_check',
+      sql`${table.reason} IN ('manual_adjustment', 'restock', 'order_reserved', 'order_cancelled_restore', 'initial_stock')`,
+    ),
+  }),
+);
+
 // ── Order Items ───────────────────────────────────────────────────────────────
 
 export const orderItems = pgTable(
@@ -441,10 +738,49 @@ export const orderItems = pgTable(
     snapshotPriceInPaise: integer('snapshot_price_in_paise').notNull(),
     snapshotTitle: text('snapshot_title').notNull(),
     snapshotImageUrl: text('snapshot_image_url'),
+    storeId: uuid('store_id').references(() => stores.id, { onDelete: 'restrict' }),
+    storeProductId: uuid('store_product_id').references(() => storeProducts.id, {
+      onDelete: 'restrict',
+    }),
+    snapshotOwnerType: text('snapshot_owner_type'),
+    snapshotArtisanId: uuid('snapshot_artisan_id'),
+    snapshotLineSubtotalInPaise: bigint('snapshot_line_subtotal_in_paise', { mode: 'number' }),
+    fulfillmentStatus: text('fulfillment_status').notNull().default('confirmed'),
+    shippedAt: timestamp('shipped_at', { withTimezone: true }),
+    deliveredAt: timestamp('delivered_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
     orderIdx: index('order_items_order_idx').on(table.orderId),
+    storeFulfillmentIdx: index('order_items_store_fulfillment_idx').on(
+      table.storeId,
+      table.fulfillmentStatus,
+    ),
+    orderStoreIdx: index('order_items_order_store_idx').on(table.orderId, table.storeId),
+    storePairCheck: check(
+      'order_items_store_pair_check',
+      sql`(${table.storeId} IS NULL AND ${table.storeProductId} IS NULL) OR (${table.storeId} IS NOT NULL AND ${table.storeProductId} IS NOT NULL)`,
+    ),
+    storeSnapshotCheck: check(
+      'order_items_store_snapshot_check',
+      sql`${table.storeId} IS NULL OR (${table.snapshotOwnerType} IN ('artisan', 'store') AND (${table.snapshotOwnerType} <> 'artisan' OR ${table.snapshotArtisanId} IS NOT NULL) AND (${table.snapshotOwnerType} <> 'store' OR ${table.snapshotArtisanId} IS NULL) AND ${table.snapshotLineSubtotalInPaise} IS NOT NULL)`,
+    ),
+    quantityPositiveCheck: check(
+      'order_items_quantity_positive_check',
+      sql`${table.quantity} > 0`,
+    ),
+    priceNonNegativeCheck: check(
+      'order_items_price_non_negative_check',
+      sql`${table.snapshotPriceInPaise} >= 0`,
+    ),
+    subtotalMathCheck: check(
+      'order_items_subtotal_math_check',
+      sql`${table.snapshotLineSubtotalInPaise} IS NULL OR ${table.snapshotLineSubtotalInPaise} = (${table.quantity}::bigint * ${table.snapshotPriceInPaise}::bigint)`,
+    ),
+    fulfillmentStatusCheck: check(
+      'order_items_fulfillment_status_check',
+      sql`${table.fulfillmentStatus} IN ('pending', 'confirmed', 'shipped', 'delivered', 'cancelled', 'refunded')`,
+    ),
   }),
 );
 
