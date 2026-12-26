@@ -11,7 +11,55 @@ import type {
   GiAuthorizationStatus,
 } from '@craftsure/shared-types';
 import { requireAuth } from '../../middleware/authenticate';
+import { requireExactRole } from '../../middleware/requireRole';
+import { createUserRateLimiter } from '../../middleware/rateLimit';
 import { db, artisanProfiles as artisanProfilesTable, users as usersTable } from '../../database';
+
+export const artisanApplyRateLimit = createUserRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 5,
+  message: 'Too many artisan application attempts. Please wait before trying again.',
+});
+
+export const artisanProfileUpdateRateLimit = createUserRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 20,
+  message: 'Too many artisan profile update attempts. Please wait before trying again.',
+});
+
+export interface PublicArtisanProfile {
+  readonly id: string;
+  readonly shopName: string;
+  readonly bio: string;
+  readonly districtId?: string | undefined;
+  readonly clusterOrVillage?: string | undefined;
+  readonly location: { readonly city: string; readonly state: string };
+  readonly craftSpecializations: string[];
+  readonly approvalStatus: ApprovalStatus;
+  readonly verificationTier: VerificationTier;
+  readonly giAuthorizationStatus: GiAuthorizationStatus;
+  readonly verifiedAt?: string | null | undefined;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export function toPublicArtisanProfile(p: ArtisanProfile): PublicArtisanProfile {
+  return {
+    id: p.id,
+    shopName: p.shopName,
+    bio: p.bio,
+    districtId: p.districtId,
+    clusterOrVillage: p.clusterOrVillage,
+    location: p.location,
+    craftSpecializations: p.craftSpecializations,
+    approvalStatus: p.approvalStatus,
+    verificationTier: p.verificationTier,
+    giAuthorizationStatus: p.giAuthorizationStatus,
+    verifiedAt: p.verifiedAt,
+    createdAt: p.createdAt,
+    updatedAt: p.updatedAt,
+  };
+}
 
 export const artisansRouter: Router = Router();
 
@@ -112,7 +160,11 @@ const applySchema = z.object({
  * 7. Decoupled initial state machines (Rule 3): approvalStatus: 'pending', verificationTier, giAuthorizationStatus.
  * 8. Persists to PostgreSQL artisan_profiles via Drizzle; does not swallow DB errors for valid UUIDs.
  */
-artisansRouter.post('/apply', requireAuth, async (req: Request, res: Response) => {
+artisansRouter.post(
+  '/apply',
+  requireAuth,
+  artisanApplyRateLimit,
+  async (req: Request, res: Response) => {
   const parseResult = applySchema.safeParse(req.body);
   if (!parseResult.success) {
     const errorBody: ApiResponse<never> = {
@@ -368,9 +420,165 @@ artisansRouter.get('/me', requireAuth, async (req: Request, res: Response) => {
   }
 });
 
+const updateProfileSchema = z
+  .object({
+    bio: z.string().trim().max(2000).optional(),
+    clusterOrVillage: z.string().trim().max(200).nullable().optional(),
+    locationCity: z.string().trim().min(2).max(120).optional(),
+    craftSpecializations: z.array(z.string().trim().min(2).max(100)).min(1).max(10).optional(),
+  })
+  .strict()
+  .refine(
+    (data) =>
+      data.bio !== undefined ||
+      data.clusterOrVillage !== undefined ||
+      data.locationCity !== undefined ||
+      data.craftSpecializations !== undefined,
+    { message: 'At least one editable profile field must be provided.' },
+  );
+
+/**
+ * PATCH /api/artisans/me
+ * Allows an authenticated artisan to update safe editable workshop profile fields.
+ * Strictly rejects statutory/admin-controlled fields via .strict() schema.
+ */
+artisansRouter.patch(
+  '/me',
+  requireAuth,
+  requireExactRole('artisan'),
+  artisanProfileUpdateRateLimit,
+  async (req: Request, res: Response) => {
+    const parseResult = updateProfileSchema.safeParse(req.body);
+    if (!parseResult.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid artisan profile update payload.',
+          details: parseResult.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const userId = req.user!.id;
+    const data = parseResult.data;
+
+    if (!isValidUuid(userId)) {
+      if (process.env['NODE_ENV'] === 'test') {
+        let matched: ArtisanProfile | undefined;
+        for (const profile of artisansMap.values()) {
+          if (profile.userId === userId) {
+            matched = profile;
+            break;
+          }
+        }
+        if (!matched) {
+          res.status(404).json({
+            ok: false,
+            error: {
+              code: 'ARTISAN_NOT_FOUND',
+              message: 'No artisan profile found for this account.',
+            },
+          } satisfies ApiResponse<never>);
+          return;
+        }
+
+        const updated: ArtisanProfile = {
+          ...matched,
+          bio: data.bio ?? matched.bio,
+          clusterOrVillage:
+            data.clusterOrVillage === null
+              ? undefined
+              : (data.clusterOrVillage ?? matched.clusterOrVillage),
+          location: {
+            city: data.locationCity ?? matched.location.city,
+            state: matched.location.state,
+          },
+          craftSpecializations: data.craftSpecializations ?? matched.craftSpecializations,
+          updatedAt: new Date().toISOString(),
+        };
+        artisansMap.set(updated.id, updated);
+        res.json({ ok: true, data: updated } satisfies ApiResponse<ArtisanProfile>);
+        return;
+      }
+
+      res.status(401).json({
+        ok: false,
+        error: {
+          code: 'UNAUTHORIZED',
+          message: 'Authenticated user identifier is invalid.',
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    try {
+      const [existing] = await db
+        .select()
+        .from(artisanProfilesTable)
+        .where(eq(artisanProfilesTable.userId, userId));
+
+      if (!existing) {
+        res.status(404).json({
+          ok: false,
+          error: {
+            code: 'ARTISAN_NOT_FOUND',
+            message: 'No artisan profile found for this account.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      const updateValues: Partial<typeof artisanProfilesTable.$inferInsert> = {
+        updatedAt: new Date(),
+      };
+      if (data.bio !== undefined) updateValues.bio = data.bio;
+      if (data.clusterOrVillage !== undefined) {
+        updateValues.clusterOrVillage = data.clusterOrVillage;
+      }
+      if (data.locationCity !== undefined) updateValues.locationCity = data.locationCity;
+      if (data.craftSpecializations !== undefined) {
+        updateValues.craftSpecializations = data.craftSpecializations;
+      }
+
+      const [updatedRow] = await db
+        .update(artisanProfilesTable)
+        .set(updateValues)
+        .where(eq(artisanProfilesTable.userId, userId))
+        .returning();
+
+      if (!updatedRow) {
+        res.status(404).json({
+          ok: false,
+          error: {
+            code: 'ARTISAN_NOT_FOUND',
+            message: 'No artisan profile found for this account.',
+          },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      res.json({
+        ok: true,
+        data: mapDbArtisanProfile(updatedRow),
+      } satisfies ApiResponse<ArtisanProfile>);
+    } catch (dbErr) {
+      console.error('[Artisan Profile Update Error]', (dbErr as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: {
+          code: 'DATABASE_ERROR',
+          message: 'Failed to update artisan profile.',
+        },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
 /**
  * GET /api/artisans
- * Lists verified & approved artisan profiles.
+ * Lists verified & approved artisan profiles (public-safe DTO, no PII).
  */
 artisansRouter.get('/', async (_req: Request, res: Response) => {
   try {
@@ -381,7 +589,9 @@ artisansRouter.get('/', async (_req: Request, res: Response) => {
       .orderBy(desc(artisanProfilesTable.createdAt));
 
     if (dbProfiles && dbProfiles.length > 0) {
-      const mappedProfiles: ArtisanProfile[] = dbProfiles.map(mapDbArtisanProfile);
+      const mappedProfiles: PublicArtisanProfile[] = dbProfiles.map((p) =>
+        toPublicArtisanProfile(mapDbArtisanProfile(p)),
+      );
 
       res.json({ ok: true, data: mappedProfiles });
       return;
@@ -390,7 +600,9 @@ artisansRouter.get('/', async (_req: Request, res: Response) => {
     console.warn('[Artisans DB Query Warning]', (err as Error).message);
   }
 
-  const approved = Array.from(artisansMap.values()).filter((a) => a.approvalStatus === 'approved');
+  const approved = Array.from(artisansMap.values())
+    .filter((a) => a.approvalStatus === 'approved')
+    .map(toPublicArtisanProfile);
   res.json({
     ok: true,
     data: approved,
@@ -399,7 +611,8 @@ artisansRouter.get('/', async (_req: Request, res: Response) => {
 
 /**
  * GET /api/artisans/:id
- * Retrieves an artisan profile by identifier from PostgreSQL or cache.
+ * Retrieves an approved artisan profile by identifier (public-safe DTO, no PII).
+ * Pending, rejected, and suspended profiles return 404.
  */
 artisansRouter.get('/:id', async (req: Request, res: Response) => {
   const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
@@ -412,10 +625,20 @@ artisansRouter.get('/:id', async (req: Request, res: Response) => {
         .from(artisanProfilesTable)
         .where(eq(artisanProfilesTable.id, id));
 
-      if (dbProfile) {
-        const profile = mapDbArtisanProfile(dbProfile);
+      if (dbProfile && dbProfile.approvalStatus === 'approved') {
+        const profile = toPublicArtisanProfile(mapDbArtisanProfile(dbProfile));
 
         res.json({ ok: true, data: profile });
+        return;
+      }
+      if (dbProfile) {
+        res.status(404).json({
+          ok: false,
+          error: {
+            code: 'ARTISAN_NOT_FOUND',
+            message: `Artisan with ID "${id}" was not found.`,
+          },
+        } satisfies ApiResponse<never>);
         return;
       }
     } catch (err) {
@@ -424,7 +647,7 @@ artisansRouter.get('/:id', async (req: Request, res: Response) => {
   }
 
   const cached = artisansMap.get(id);
-  if (!cached) {
+  if (!cached || cached.approvalStatus !== 'approved') {
     const errorBody: ApiResponse<never> = {
       ok: false,
       error: {
@@ -438,6 +661,6 @@ artisansRouter.get('/:id', async (req: Request, res: Response) => {
 
   res.json({
     ok: true,
-    data: cached,
+    data: toPublicArtisanProfile(cached),
   });
 });

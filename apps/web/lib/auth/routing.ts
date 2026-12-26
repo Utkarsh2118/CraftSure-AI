@@ -89,9 +89,15 @@ export function isRouteAuthorizedForRole(
 ): boolean {
   const pathname = safePath.split(/[?#]/)[0]?.toLowerCase() ?? '/';
 
-  // Admin console: strictly store_admin or platform_admin
+  // Platform Admin console: strictly platform_admin
   if (pathname === '/admin' || pathname.startsWith('/admin/')) {
-    return role === 'store_admin' || role === 'platform_admin';
+    return role === 'platform_admin';
+  }
+
+  // Store Admin workspace: any non-platform_admin user with active store membership
+  // (actual membership & approved store status are verified server-side via /api/store/me)
+  if (pathname === '/store/dashboard' || pathname.startsWith('/store/dashboard/')) {
+    return role !== 'platform_admin';
   }
 
   // Artisan dashboard: strictly approved artisans
@@ -126,8 +132,10 @@ export function resolvePostAuthRoute({
   const safeReturn = sanitizeReturnUrl(returnUrl);
 
   let defaultRoute: string;
-  if (role === 'platform_admin' || role === 'store_admin') {
+  if (role === 'platform_admin') {
     defaultRoute = '/admin';
+  } else if (role === 'store_admin') {
+    defaultRoute = '/store/dashboard';
   } else if (role === 'artisan' && artisanStatus === 'approved') {
     defaultRoute = '/artisan/dashboard';
   } else if (

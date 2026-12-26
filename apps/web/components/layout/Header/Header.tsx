@@ -81,9 +81,9 @@ export function Header() {
 
   const { user, profile, artisanProfile, signOut } = useAuth();
 
-  const isAdmin =
-    profile?.role === 'store_admin' ||
-    profile?.role === 'platform_admin';
+  const isPlatformAdmin = profile?.role === 'platform_admin';
+  const isStoreAdmin = profile?.role === 'store_admin';
+  const isAdmin = isPlatformAdmin || isStoreAdmin;
 
   const isApprovedArtisan =
     profile?.role === 'artisan' &&
@@ -207,9 +207,15 @@ export function Header() {
             )}
           </Link>
 
-          {isAdmin && (
+          {isPlatformAdmin && (
             <Link href="/admin" className={styles.adminLink}>
               Admin
+            </Link>
+          )}
+
+          {isStoreAdmin && (
+            <Link href="/store/dashboard" className={styles.adminLink}>
+              Store Studio
             </Link>
           )}
 
@@ -315,13 +321,23 @@ export function Header() {
             </Link>
           )}
 
-          {isAdmin && (
+          {isPlatformAdmin && (
             <Link
               href="/admin"
               className={styles.adminLink}
               onClick={closeMobileMenu}
             >
               Admin
+            </Link>
+          )}
+
+          {isStoreAdmin && (
+            <Link
+              href="/store/dashboard"
+              className={styles.adminLink}
+              onClick={closeMobileMenu}
+            >
+              Store Studio
             </Link>
           )}
 

@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../../app';
-import { db } from '../../database';
+import { db, artisanProfilesTable, productsTable, ordersTable, orderItemsTable } from '../../database';
 import * as supabaseLib from '../../lib/supabase';
+import { DEMO_TOKENS } from '../../middleware/authenticate';
 import { paymentsService } from '../payments/payments.service';
 import { otpService } from '../otp';
 import { ordersMap, orderCreationRateLimit } from './orders.router';
@@ -391,10 +392,15 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
     expect(crossUserGetRes.status).toBe(403);
     expect(crossUserGetRes.body.error.code).toBe('FORBIDDEN');
 
-    // Admin can view per role hierarchy
-    const adminGetRes = await request(app)
+    // Platform admin can view; store_admin is restricted to store-scoped endpoints
+    const storeAdminGetRes = await request(app)
       .get(`/api/orders/${orderId}`)
       .set('Authorization', 'Bearer demo-store-admin');
+    expect(storeAdminGetRes.status).toBe(403);
+
+    const adminGetRes = await request(app)
+      .get(`/api/orders/${orderId}`)
+      .set('Authorization', 'Bearer demo-platform-admin');
     expect(adminGetRes.status).toBe(200);
     expect(adminGetRes.body.data.id).toBe(orderId);
   });
@@ -616,5 +622,285 @@ describe('Orders API routes with PostgreSQL Persistence & Security', () => {
       .send({});
     expect(buyer2Res.status).toBe(400);
     expect(buyer2Res.headers['ratelimit-remaining']).toBe('19');
+  });
+
+  describe('Artisan Order APIs (/api/orders/artisan/mine & /api/orders/artisan/:id/status)', () => {
+    const artisanAUserUuid = '11111111-1111-4111-8111-111111111111';
+    const artisanAProfileUuid = '22222222-2222-4222-8222-222222222222';
+    const prodAUuid = '33333333-3333-4333-8333-333333333333';
+    const prodBUuid = '44444444-4444-4444-8444-444444444444';
+
+    beforeEach(() => {
+      DEMO_TOKENS['demo-artisan-uuid'] = {
+        id: artisanAUserUuid,
+        email: 'artisan.a@craftsure.ai',
+        role: 'artisan',
+        displayName: 'Artisan A',
+      };
+    });
+
+    it('rejects unauthenticated (401) and non-artisan roles (403) on artisan order endpoints', async () => {
+      const unauthGet = await request(app).get('/api/orders/artisan/mine');
+      expect(unauthGet.status).toBe(401);
+
+      const unauthPatch = await request(app)
+        .patch('/api/orders/artisan/CS-UP-2026-100001/status')
+        .send({ status: 'shipped' });
+      expect(unauthPatch.status).toBe(401);
+
+      for (const token of ['demo-buyer', 'demo-store-admin', 'demo-platform-admin']) {
+        const getRes = await request(app)
+          .get('/api/orders/artisan/mine')
+          .set('Authorization', `Bearer ${token}`);
+        expect(getRes.status).toBe(403);
+
+        const patchRes = await request(app)
+          .patch('/api/orders/artisan/CS-UP-2026-100001/status')
+          .set('Authorization', `Bearer ${token}`)
+          .send({ status: 'shipped' });
+        expect(patchRes.status).toBe(403);
+      }
+    });
+
+    it('filters multi-artisan orders to own items and omits sensitive buyer PII on GET /api/orders/artisan/mine', async () => {
+      let orderItemsCall = 0;
+      vi.spyOn(db, 'select').mockImplementation((() => ({
+        from: (table: unknown) => {
+          if (table === artisanProfilesTable) {
+            return {
+              where: vi.fn().mockResolvedValue([
+                { id: artisanAProfileUuid, userId: artisanAUserUuid, approvalStatus: 'approved' },
+              ]),
+            };
+          }
+          if (table === productsTable) {
+            return { where: vi.fn().mockResolvedValue([{ id: prodAUuid }]) };
+          }
+          if (table === orderItemsTable) {
+            orderItemsCall += 1;
+            if (orderItemsCall === 1) {
+              return { where: vi.fn().mockResolvedValue([{ orderId: 'CS-UP-2026-MULTI' }]) };
+            }
+            return {
+              where: vi.fn().mockResolvedValue([
+                {
+                  orderId: 'CS-UP-2026-MULTI',
+                  productId: prodAUuid,
+                  quantity: 2,
+                  snapshotPriceInPaise: 150000,
+                  snapshotTitle: 'Artisan A Shawl',
+                  snapshotImageUrl: null,
+                },
+                {
+                  orderId: 'CS-UP-2026-MULTI',
+                  productId: prodBUuid,
+                  quantity: 1,
+                  snapshotPriceInPaise: 90000,
+                  snapshotTitle: 'Artisan B Brass Lamp',
+                  snapshotImageUrl: null,
+                },
+              ]),
+            };
+          }
+          if (table === ordersTable) {
+            return {
+              where: vi.fn().mockReturnValue({
+                orderBy: vi.fn().mockResolvedValue([
+                  {
+                    id: 'CS-UP-2026-MULTI',
+                    buyerId: 'buyer-secret-uuid',
+                    buyerName: 'Ananya Sharma',
+                    buyerEmail: 'secret@example.in',
+                    buyerPhone: '+919999999999',
+                    status: 'confirmed',
+                    paymentMethod: 'cod',
+                    paymentStatus: 'pending',
+                    shippingAddressLine1: '14 Civil Lines',
+                    shippingCity: 'Prayagraj',
+                    shippingState: 'Uttar Pradesh',
+                    shippingPincode: '211001',
+                    shippingCountry: 'India',
+                    totalInPaise: 390000,
+                    createdAt: new Date(),
+                    updatedAt: new Date(),
+                  },
+                ]),
+              }),
+            };
+          }
+          return { where: vi.fn().mockResolvedValue([]) };
+        },
+      })) as unknown as typeof db.select);
+
+      const res = await request(app)
+        .get('/api/orders/artisan/mine')
+        .set('Authorization', 'Bearer demo-artisan-uuid');
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.items).toHaveLength(1);
+      const order = res.body.data.items[0];
+      expect(order.lineItems).toHaveLength(1);
+      expect(order.lineItems[0].productId).toBe(prodAUuid);
+      expect(order.artisanSubtotalInPaise).toBe(300000);
+      expect(order.isMultiArtisanOrder).toBe(true);
+      expect(order).not.toHaveProperty('buyerEmail');
+      expect(order).not.toHaveProperty('buyerPhone');
+      expect(order).not.toHaveProperty('buyerId');
+      expect(order.shippingDestination.city).toBe('Prayagraj');
+    });
+
+    it('rejects paymentStatus tampering and multi-artisan whole-order shipping with 400/409', async () => {
+      const invalidPayload = await request(app)
+        .patch('/api/orders/artisan/CS-UP-2026-MULTI/status')
+        .set('Authorization', 'Bearer demo-artisan-uuid')
+        .send({ status: 'shipped', paymentStatus: 'paid' });
+      expect(invalidPayload.status).toBe(400);
+
+      vi.spyOn(db, 'select').mockImplementation((() => ({
+        from: (table: unknown) => {
+          if (table === artisanProfilesTable) {
+            return {
+              where: vi.fn().mockResolvedValue([
+                { id: artisanAProfileUuid, userId: artisanAUserUuid, approvalStatus: 'approved' },
+              ]),
+            };
+          }
+          if (table === ordersTable) {
+            return {
+              where: vi.fn().mockResolvedValue([
+                {
+                  id: 'CS-UP-2026-MULTI',
+                  status: 'confirmed',
+                  paymentMethod: 'cod',
+                  paymentStatus: 'pending',
+                },
+              ]),
+            };
+          }
+          if (table === orderItemsTable) {
+            return {
+              where: vi.fn().mockResolvedValue([
+                { orderId: 'CS-UP-2026-MULTI', productId: prodAUuid },
+                { orderId: 'CS-UP-2026-MULTI', productId: prodBUuid },
+              ]),
+            };
+          }
+          if (table === productsTable) {
+            return { where: vi.fn().mockResolvedValue([{ id: prodAUuid }]) };
+          }
+          return { where: vi.fn().mockResolvedValue([]) };
+        },
+      })) as unknown as typeof db.select);
+
+      const multiRes = await request(app)
+        .patch('/api/orders/artisan/CS-UP-2026-MULTI/status')
+        .set('Authorization', 'Bearer demo-artisan-uuid')
+        .send({ status: 'shipped' });
+      expect(multiRes.status).toBe(409);
+      expect(multiRes.body.error.code).toBe('MULTI_ARTISAN_ORDER_REQUIRES_ITEM_FULFILMENT');
+    });
+
+    it('allows shipping a single-artisan confirmed COD order and blocks cross-artisan orders (403)', async () => {
+      vi.spyOn(db, 'select').mockImplementation((() => ({
+        from: (table: unknown) => {
+          if (table === artisanProfilesTable) {
+            return {
+              where: vi.fn().mockResolvedValue([
+                { id: artisanAProfileUuid, userId: artisanAUserUuid, approvalStatus: 'approved' },
+              ]),
+            };
+          }
+          if (table === ordersTable) {
+            return {
+              where: vi.fn().mockResolvedValue([
+                {
+                  id: 'CS-UP-2026-OTHER',
+                  status: 'confirmed',
+                  paymentMethod: 'cod',
+                  paymentStatus: 'pending',
+                },
+              ]),
+            };
+          }
+          if (table === orderItemsTable) {
+            return {
+              where: vi.fn().mockResolvedValue([{ orderId: 'CS-UP-2026-OTHER', productId: prodBUuid }]),
+            };
+          }
+          if (table === productsTable) {
+            return { where: vi.fn().mockResolvedValue([{ id: prodAUuid }]) };
+          }
+          return { where: vi.fn().mockResolvedValue([]) };
+        },
+      })) as unknown as typeof db.select);
+
+      const crossRes = await request(app)
+        .patch('/api/orders/artisan/CS-UP-2026-OTHER/status')
+        .set('Authorization', 'Bearer demo-artisan-uuid')
+        .send({ status: 'shipped' });
+      expect(crossRes.status).toBe(403);
+
+      vi.restoreAllMocks();
+      vi.spyOn(db, 'select').mockImplementation((() => ({
+        from: (table: unknown) => {
+          if (table === artisanProfilesTable) {
+            return {
+              where: vi.fn().mockResolvedValue([
+                { id: artisanAProfileUuid, userId: artisanAUserUuid, approvalStatus: 'approved' },
+              ]),
+            };
+          }
+          if (table === ordersTable) {
+            return {
+              where: vi.fn().mockResolvedValue([
+                {
+                  id: 'CS-UP-2026-SINGLE',
+                  status: 'confirmed',
+                  paymentMethod: 'cod',
+                  paymentStatus: 'pending',
+                },
+              ]),
+            };
+          }
+          if (table === orderItemsTable) {
+            return {
+              where: vi.fn().mockResolvedValue([{ orderId: 'CS-UP-2026-SINGLE', productId: prodAUuid }]),
+            };
+          }
+          if (table === productsTable) {
+            return { where: vi.fn().mockResolvedValue([{ id: prodAUuid }]) };
+          }
+          return { where: vi.fn().mockResolvedValue([]) };
+        },
+      })) as unknown as typeof db.select);
+
+      const now = new Date();
+      vi.spyOn(db, 'transaction').mockImplementation((async (cb: (tx: unknown) => Promise<unknown>) => {
+        const fakeTx = {
+          update: vi.fn().mockReturnValue({
+            set: vi.fn().mockReturnValue({
+              where: vi.fn().mockReturnValue({
+                returning: vi.fn().mockResolvedValue([
+                  { id: 'CS-UP-2026-SINGLE', status: 'shipped', updatedAt: now },
+                ]),
+              }),
+            }),
+          }),
+          insert: vi.fn().mockReturnValue({
+            values: vi.fn().mockResolvedValue(undefined),
+          }),
+        };
+        return cb(fakeTx);
+      }) as unknown as typeof db.transaction);
+
+      const shipRes = await request(app)
+        .patch('/api/orders/artisan/CS-UP-2026-SINGLE/status')
+        .set('Authorization', 'Bearer demo-artisan-uuid')
+        .send({ status: 'shipped' });
+
+      expect(shipRes.status).toBe(200);
+      expect(shipRes.body.ok).toBe(true);
+      expect(shipRes.body.data.status).toBe('shipped');
+    });
   });
 });

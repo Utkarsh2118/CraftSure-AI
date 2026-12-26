@@ -593,9 +593,15 @@ describe('API App Endpoints and Middleware', () => {
         );
 
       try {
-        const okRes = await request(app)
+        const storeAdminRes = await request(app)
           .post('/api/ai/sync-products')
           .set('Authorization', 'Bearer demo-store-admin')
+          .send({});
+        expect(storeAdminRes.status).toBe(403);
+
+        const okRes = await request(app)
+          .post('/api/ai/sync-products')
+          .set('Authorization', 'Bearer demo-platform-admin')
           .send({});
 
         expect(okRes.status).toBe(200);
@@ -610,7 +616,7 @@ describe('API App Endpoints and Middleware', () => {
 
         const timeoutRes = await request(app)
           .post('/api/ai/sync-products')
-          .set('Authorization', 'Bearer demo-store-admin')
+          .set('Authorization', 'Bearer demo-platform-admin')
           .send({});
 
         expect(timeoutRes.status).toBe(504);

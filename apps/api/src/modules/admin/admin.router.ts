@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { eq, desc, and, inArray } from 'drizzle-orm';
+import { eq, desc, and, inArray, ilike, or, sql } from 'drizzle-orm';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import type {
   ApiResponse,
@@ -10,8 +10,10 @@ import type {
   VerificationTier,
   GiAuthorizationStatus,
 } from '@craftsure/shared-types';
+import { env } from '../../config/env';
 import { requireAuth } from '../../middleware/authenticate';
-import { requireRole } from '../../middleware/requireRole';
+import { requireExactRole } from '../../middleware/requireRole';
+import { createUserRateLimiter } from '../../middleware/rateLimit';
 import { artisansMap } from '../artisans';
 import {
   db,
@@ -24,6 +26,9 @@ import {
   orderItemsTable,
   provenanceCertificatesTable,
   craftDefinitionsTable,
+  storesTable,
+  storeApplicationsTable,
+  storeMembersTable,
 } from '../../database';
 import {
   mapDbRowToProduct,
@@ -33,6 +38,42 @@ import {
 import { paymentsService } from '../payments/payments.service';
 
 export const adminRouter: Router = Router();
+
+export const adminRoleUpdateRateLimit = createUserRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  maxRequests: 20,
+  message: 'Too many user role updates. Please wait before trying again.',
+});
+
+export const adminVerificationDecisionRateLimit = createUserRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  maxRequests: 30,
+  message: 'Too many verification decisions. Please wait before trying again.',
+});
+
+export const adminProductModerationRateLimit = createUserRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  maxRequests: 40,
+  message: 'Too many product moderation requests. Please wait before trying again.',
+});
+
+export const adminOrderMutationRateLimit = createUserRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  maxRequests: 40,
+  message: 'Too many order administration requests. Please wait before trying again.',
+});
+
+export const adminCertificateMutationRateLimit = createUserRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  maxRequests: 25,
+  message: 'Too many provenance certificate actions. Please wait before trying again.',
+});
+
+export const adminStoreGovernanceRateLimit = createUserRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  maxRequests: 25,
+  message: 'Too many store governance actions. Please wait before trying again.',
+});
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const isValidUuid = (id?: string): boolean => typeof id === 'string' && UUID_REGEX.test(id);
@@ -76,7 +117,7 @@ const decisionSchema = z.object({
 adminRouter.get(
   '/verifications',
   requireAuth,
-  requireRole('store_admin'),
+  requireExactRole('platform_admin'),
   async (_req: Request, res: Response) => {
     try {
       const dbProfiles = await db
@@ -147,7 +188,8 @@ adminRouter.get(
 adminRouter.post(
   '/verifications/:id/decision',
   requireAuth,
-  requireRole('store_admin'),
+  requireExactRole('platform_admin'),
+  adminVerificationDecisionRateLimit,
   async (req: Request, res: Response) => {
     const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
     const adminUser = req.user!;
@@ -417,39 +459,136 @@ adminRouter.post(
  * GET /api/admin/audit-logs
  * Retrieves immutable administrative audit trail from PostgreSQL or resilient cache.
  */
+const adminAuditLogsQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(50).default(20),
+  entity: z.string().trim().max(64).optional(),
+  q: z.string().trim().max(120).optional(),
+});
+
+function safeParseAuditState(raw: string | null): unknown {
+  if (raw === null || raw === undefined) {
+    return null;
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return { parseError: true };
+  }
+}
+
 adminRouter.get(
   '/audit-logs',
   requireAuth,
-  requireRole('platform_admin'),
-  async (_req: Request, res: Response) => {
+  requireExactRole('platform_admin'),
+  async (req: Request, res: Response) => {
+    const parsed = adminAuditLogsQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid audit log query parameters.',
+          details: parsed.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const { page, pageSize, entity, q } = parsed.data;
+    const offset = (page - 1) * pageSize;
+
     try {
-      const dbLogs = await db
-        .select()
-        .from(adminAuditLogsTable)
-        .orderBy(desc(adminAuditLogsTable.createdAt));
+      const conditions = [];
+      if (entity && entity !== 'all') {
+        conditions.push(eq(adminAuditLogsTable.targetEntity, entity));
+      }
+      if (q && q.length > 0) {
+        const pattern = `%${q}%`;
+        conditions.push(
+          or(
+            ilike(adminAuditLogsTable.action, pattern),
+            ilike(adminAuditLogsTable.targetEntity, pattern),
+            ilike(adminAuditLogsTable.targetId, pattern),
+          ),
+        );
+      }
+      const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
-      if (dbLogs && dbLogs.length > 0) {
-        const mapped = dbLogs.map((l) => ({
-          id: l.id,
-          actorId: l.actorId,
-          action: l.action,
-          targetEntity: l.targetEntity,
-          targetId: l.targetId,
-          previousState: l.previousState ? JSON.parse(l.previousState) : null,
-          newState: l.newState ? JSON.parse(l.newState) : {},
-          timestamp: l.createdAt.toISOString(),
-        }));
+      const [countRows, dbLogs] = await Promise.all([
+        db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(adminAuditLogsTable)
+          .where(whereClause),
+        db
+          .select()
+          .from(adminAuditLogsTable)
+          .where(whereClause)
+          .orderBy(desc(adminAuditLogsTable.createdAt), desc(adminAuditLogsTable.id))
+          .limit(pageSize)
+          .offset(offset),
+      ]);
 
-        res.json({ ok: true, data: mapped });
+      const total = countRows[0]?.count ?? 0;
+      const items = dbLogs.map((l) => ({
+        id: l.id,
+        actorId: l.actorId,
+        action: l.action,
+        targetEntity: l.targetEntity,
+        targetId: l.targetId,
+        previousState: safeParseAuditState(l.previousState),
+        newState: safeParseAuditState(l.newState),
+        timestamp: l.createdAt.toISOString(),
+      }));
+
+      if (process.env['NODE_ENV'] !== 'test' || total > 0 || adminAuditLogs.length === 0) {
+        res.json({
+          ok: true,
+          data: {
+            items,
+            total,
+            page,
+            pageSize,
+          },
+        });
         return;
       }
     } catch (err) {
+      if (process.env['NODE_ENV'] !== 'test') {
+        console.error('[Admin DB Audit Query Error]', (err as Error).message);
+        res.status(500).json({
+          ok: false,
+          error: { code: 'DATABASE_ERROR', message: 'Failed to load audit logs from database.' },
+        } satisfies ApiResponse<never>);
+        return;
+      }
       console.warn('[Admin DB Audit Query Warning]', (err as Error).message);
     }
 
+    const filteredInMemory = adminAuditLogs.filter((entry) => {
+      if (entity && entity !== 'all' && entry.targetEntity !== entity) {
+        return false;
+      }
+      if (q && q.length > 0) {
+        const needle = q.toLowerCase();
+        return (
+          entry.action.toLowerCase().includes(needle) ||
+          entry.targetEntity.toLowerCase().includes(needle) ||
+          entry.targetId.toLowerCase().includes(needle) ||
+          entry.actorId.toLowerCase().includes(needle)
+        );
+      }
+      return true;
+    });
+
     res.json({
       ok: true,
-      data: adminAuditLogs,
+      data: {
+        items: filteredInMemory.slice(offset, offset + pageSize),
+        total: filteredInMemory.length,
+        page,
+        pageSize,
+      },
     });
   },
 );
@@ -481,7 +620,7 @@ const productModerationDecisionSchema = z
 adminRouter.get(
   '/products',
   requireAuth,
-  requireRole('store_admin'),
+  requireExactRole('platform_admin'),
   async (req: Request, res: Response) => {
     const parsedQuery = productModerationQuerySchema.safeParse(req.query);
     if (!parsedQuery.success) {
@@ -553,7 +692,8 @@ adminRouter.get(
 adminRouter.patch(
   '/products/:id/moderate',
   requireAuth,
-  requireRole('store_admin'),
+  requireExactRole('platform_admin'),
+  adminProductModerationRateLimit,
   async (req: Request, res: Response) => {
     const adminUser = req.user;
     if (!adminUser) {
@@ -720,7 +860,8 @@ adminRouter.patch(
 adminRouter.post(
   '/orders/reconcile-expired',
   requireAuth,
-  requireRole('store_admin'),
+  requireExactRole('platform_admin'),
+  adminOrderMutationRateLimit,
   async (req: Request, res: Response) => {
     const ttlSchema = z.object({
       ttlMinutes: z.coerce.number().int().min(5).max(1440).default(30),
@@ -798,7 +939,7 @@ const ALLOWED_ORDER_TRANSITIONS: Record<string, ReadonlySet<string>> = {
 adminRouter.get(
   '/orders',
   requireAuth,
-  requireRole('store_admin'),
+  requireExactRole('platform_admin'),
   async (req: Request, res: Response) => {
     const querySchema = z.object({
       status: z
@@ -867,13 +1008,9 @@ adminRouter.get(
         id: o.id,
         buyerId: o.buyerId,
         buyerName: o.buyerName,
-        buyerEmail: o.buyerEmail,
-        buyerPhone: o.buyerPhone,
         status: o.status,
         paymentMethod: o.paymentMethod,
         paymentStatus: o.paymentStatus,
-        razorpayOrderId: o.razorpayOrderId,
-        razorpayPaymentId: o.razorpayPaymentId,
         totalInPaise: o.totalInPaise,
         shippingCity: o.shippingCity,
         shippingState: o.shippingState,
@@ -910,7 +1047,8 @@ adminRouter.get(
 adminRouter.patch(
   '/orders/:id/status',
   requireAuth,
-  requireRole('store_admin'),
+  requireExactRole('platform_admin'),
+  adminOrderMutationRateLimit,
   async (req: Request, res: Response) => {
     const adminUser = req.user!;
     const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
@@ -1070,7 +1208,8 @@ adminRouter.patch(
 adminRouter.post(
   '/products/:id/certificate',
   requireAuth,
-  requireRole('store_admin'),
+  requireExactRole('platform_admin'),
+  adminCertificateMutationRateLimit,
   async (req: Request, res: Response) => {
     const adminUser = req.user!;
     const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
@@ -1275,7 +1414,8 @@ adminRouter.post(
 adminRouter.post(
   '/certificates/:id/revoke',
   requireAuth,
-  requireRole('store_admin'),
+  requireExactRole('platform_admin'),
+  adminCertificateMutationRateLimit,
   async (req: Request, res: Response) => {
     const adminUser = req.user!;
     const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
@@ -1356,5 +1496,882 @@ adminRouter.post(
         error: { code: 'DATABASE_ERROR', message: 'Failed to revoke provenance certificate.' },
       } satisfies ApiResponse<never>);
     }
+  },
+);
+
+// ── Platform Admin Store Onboarding & Governance (Phase 1.3.4) ───────────────
+
+adminRouter.get(
+  '/store-applications',
+  requireAuth,
+  requireExactRole('platform_admin'),
+  async (_req: Request, res: Response) => {
+    try {
+      const rows = await db
+        .select()
+        .from(storeApplicationsTable)
+        .orderBy(desc(storeApplicationsTable.createdAt));
+      res.json({ ok: true, data: rows });
+    } catch (err) {
+      console.error('[Admin Store Applications Query Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to load store applications.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+const storeAppDecisionSchema = z
+  .object({
+    decision: z.enum(['approve', 'reject', 'changes_requested']),
+    reviewNote: z.string().trim().max(1000).optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.decision !== 'approve' && (!val.reviewNote || val.reviewNote.length < 3)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['reviewNote'],
+        message: 'A review note (at least 3 characters) is required for rejection or changes.',
+      });
+    }
+  });
+
+adminRouter.post(
+  '/store-applications/:id/decision',
+  requireAuth,
+  requireExactRole('platform_admin'),
+  adminStoreGovernanceRateLimit,
+  async (req: Request, res: Response) => {
+    const adminUser = req.user!;
+    const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
+    if (!isValidUuid(id)) {
+      res.status(400).json({
+        ok: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Invalid store application ID.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const parsed = storeAppDecisionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid store application decision payload.',
+          details: parsed.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    try {
+      const result = await db.transaction(async (tx) => {
+        const [appRow] = await tx
+          .select()
+          .from(storeApplicationsTable)
+          .where(eq(storeApplicationsTable.id, id))
+          .for('update');
+
+        if (!appRow) {
+          return { status: 404 as const, code: 'NOT_FOUND', message: 'Store application not found.' };
+        }
+        if (appRow.applicantUserId === adminUser.id) {
+          return {
+            status: 403 as const,
+            code: 'FORBIDDEN',
+            message: 'Administrators cannot review their own store application.',
+          };
+        }
+        if (appRow.status !== 'pending') {
+          return {
+            status: 409 as const,
+            code: 'CONFLICT',
+            message: 'Store application has already been reviewed.',
+          };
+        }
+
+        const actorUuid = isValidUuid(adminUser.id)
+          ? adminUser.id
+          : '00000000-0000-4000-a000-000000000001';
+        const now = new Date();
+
+        if (parsed.data.decision !== 'approve') {
+          const [updatedApp] = await tx
+            .update(storeApplicationsTable)
+            .set({
+              status: parsed.data.decision === 'reject' ? 'rejected' : 'changes_requested',
+              reviewedByAdminId: actorUuid,
+              reviewNote: parsed.data.reviewNote ?? null,
+              reviewedAt: now,
+              updatedAt: now,
+            })
+            .where(and(eq(storeApplicationsTable.id, id), eq(storeApplicationsTable.status, 'pending')))
+            .returning();
+
+          await tx.insert(adminAuditLogsTable).values({
+            id: randomUUID(),
+            actorId: actorUuid,
+            action:
+              parsed.data.decision === 'reject'
+                ? 'REJECT_STORE_APPLICATION'
+                : 'REQUEST_CHANGES_STORE_APPLICATION',
+            targetEntity: 'store_application',
+            targetId: id,
+            previousState: JSON.stringify({ status: 'pending' }),
+            newState: JSON.stringify({
+              status: updatedApp!.status,
+              reviewNote: parsed.data.reviewNote ?? null,
+            }),
+          });
+
+          return { status: 200 as const, data: { application: updatedApp, store: null } };
+        }
+
+        const [createdStore] = await tx
+          .insert(storesTable)
+          .values({
+            slug: appRow.proposedSlug,
+            name: appRow.proposedName,
+            description: appRow.description,
+            districtId: appRow.districtId,
+            locationCity: appRow.locationCity,
+            locationState: appRow.locationState,
+            status: 'approved',
+            createdByUserId: appRow.applicantUserId,
+            reviewedByAdminId: actorUuid,
+            approvedAt: now,
+          })
+          .returning();
+
+        // Assign initial owner membership WITHOUT modifying global users.role
+        await tx.insert(storeMembersTable).values({
+          storeId: createdStore!.id,
+          userId: appRow.applicantUserId,
+          memberRole: 'owner',
+          status: 'active',
+          invitedByUserId: actorUuid,
+          acceptedAt: now,
+        });
+
+        const [updatedApp] = await tx
+          .update(storeApplicationsTable)
+          .set({
+            status: 'approved',
+            reviewedByAdminId: actorUuid,
+            reviewNote: parsed.data.reviewNote ?? null,
+            approvedStoreId: createdStore!.id,
+            reviewedAt: now,
+            updatedAt: now,
+          })
+          .where(and(eq(storeApplicationsTable.id, id), eq(storeApplicationsTable.status, 'pending')))
+          .returning();
+
+        await tx.insert(adminAuditLogsTable).values({
+          id: randomUUID(),
+          actorId: actorUuid,
+          storeId: createdStore!.id,
+          action: 'APPROVE_STORE_APPLICATION',
+          targetEntity: 'store_application',
+          targetId: id,
+          previousState: JSON.stringify({ status: 'pending' }),
+          newState: JSON.stringify({
+            status: 'approved',
+            storeId: createdStore!.id,
+            ownerUserId: appRow.applicantUserId,
+          }),
+        });
+
+        return { status: 200 as const, data: { application: updatedApp, store: createdStore } };
+      });
+
+      if (result.status !== 200) {
+        res.status(result.status).json({
+          ok: false,
+          error: { code: result.code, message: result.message },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      res.json({ ok: true, data: result.data });
+    } catch (err) {
+      console.error('[Admin Store Application Decision Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to process store application decision.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+const storeStatusSchema = z
+  .object({
+    status: z.enum(['approved', 'suspended', 'archived']),
+    reason: z.string().trim().min(3).max(500).optional(),
+  })
+  .strict();
+
+adminRouter.patch(
+  '/stores/:storeId/status',
+  requireAuth,
+  requireExactRole('platform_admin'),
+  adminStoreGovernanceRateLimit,
+  async (req: Request, res: Response) => {
+    const adminUser = req.user!;
+    const storeId = typeof req.params['storeId'] === 'string' ? req.params['storeId'] : '';
+    if (!isValidUuid(storeId)) {
+      res.status(400).json({
+        ok: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Invalid storeId.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const parsed = storeStatusSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid store status payload.',
+          details: parsed.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    try {
+      const updated = await db.transaction(async (tx) => {
+        const [existing] = await tx
+          .select()
+          .from(storesTable)
+          .where(eq(storesTable.id, storeId))
+          .for('update');
+
+        if (!existing) {
+          return null;
+        }
+
+        const actorUuid = isValidUuid(adminUser.id)
+          ? adminUser.id
+          : '00000000-0000-4000-a000-000000000001';
+        const now = new Date();
+
+        const [saved] = await tx
+          .update(storesTable)
+          .set({
+            status: parsed.data.status,
+            suspensionReason:
+              parsed.data.status === 'suspended' ? (parsed.data.reason ?? null) : null,
+            suspendedAt: parsed.data.status === 'suspended' ? now : existing.suspendedAt,
+            updatedAt: now,
+          })
+          .where(eq(storesTable.id, storeId))
+          .returning();
+
+        await tx.insert(adminAuditLogsTable).values({
+          id: randomUUID(),
+          actorId: actorUuid,
+          storeId,
+          action: 'UPDATE_STORE_STATUS',
+          targetEntity: 'store',
+          targetId: storeId,
+          previousState: JSON.stringify({ status: existing.status }),
+          newState: JSON.stringify({ status: parsed.data.status, reason: parsed.data.reason ?? null }),
+        });
+
+        return saved!;
+      });
+
+      if (!updated) {
+        res.status(404).json({
+          ok: false,
+          error: { code: 'STORE_NOT_FOUND', message: 'Store not found.' },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      res.json({ ok: true, data: updated });
+    } catch (err) {
+      console.error('[Admin Store Status Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to update store status.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+// ── Phase 1.4.1: Platform Admin Overview, Users, Stores, Certificates & System Status ──
+
+adminRouter.get(
+  '/overview',
+  requireAuth,
+  requireExactRole('platform_admin'),
+  async (_req: Request, res: Response) => {
+    try {
+      const [
+        userRoleRows,
+        storeStatusRows,
+        pendingStoreAppRows,
+        pendingArtisanRows,
+        productStatusRows,
+        orderStatusRows,
+      ] = await Promise.all([
+        db
+          .select({ role: usersTable.role, count: sql<number>`count(*)::int` })
+          .from(usersTable)
+          .groupBy(usersTable.role),
+        db
+          .select({ status: storesTable.status, count: sql<number>`count(*)::int` })
+          .from(storesTable)
+          .groupBy(storesTable.status),
+        db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(storeApplicationsTable)
+          .where(eq(storeApplicationsTable.status, 'pending')),
+        db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(artisanProfilesTable)
+          .where(eq(artisanProfilesTable.approvalStatus, 'pending')),
+        db
+          .select({ status: productsTable.status, count: sql<number>`count(*)::int` })
+          .from(productsTable)
+          .groupBy(productsTable.status),
+        db
+          .select({ status: ordersTable.status, count: sql<number>`count(*)::int` })
+          .from(ordersTable)
+          .groupBy(ordersTable.status),
+      ]);
+
+      const usersByRole = {
+        buyer: 0,
+        artisan: 0,
+        store_admin: 0,
+        platform_admin: 0,
+      };
+      for (const row of userRoleRows) {
+        if (row.role in usersByRole) {
+          usersByRole[row.role as keyof typeof usersByRole] = row.count;
+        }
+      }
+      const totalUsers = Object.values(usersByRole).reduce((a, b) => a + b, 0);
+
+      const storeCounts = { approved: 0, suspended: 0, pending: 0, total: 0 };
+      for (const row of storeStatusRows) {
+        storeCounts.total += row.count;
+        if (row.status === 'approved') storeCounts.approved = row.count;
+        if (row.status === 'suspended') storeCounts.suspended = row.count;
+        if (row.status === 'pending') storeCounts.pending = row.count;
+      }
+
+      let pendingProducts = 0;
+      let activeProducts = 0;
+      for (const row of productStatusRows) {
+        if (row.status === 'draft') pendingProducts = row.count;
+        if (row.status === 'active') activeProducts = row.count;
+      }
+
+      const orderCounts = { total: 0, confirmed: 0, shipped: 0, delivered: 0, cancelled: 0 };
+      for (const row of orderStatusRows) {
+        orderCounts.total += row.count;
+        if (row.status === 'confirmed') orderCounts.confirmed = row.count;
+        if (row.status === 'shipped') orderCounts.shipped = row.count;
+        if (row.status === 'delivered') orderCounts.delivered = row.count;
+        if (row.status === 'cancelled') orderCounts.cancelled = row.count;
+      }
+
+      res.json({
+        ok: true,
+        data: {
+          users: { total: totalUsers, byRole: usersByRole },
+          stores: storeCounts,
+          storeApplications: { pending: pendingStoreAppRows[0]?.count ?? 0 },
+          artisans: { pendingVerification: pendingArtisanRows[0]?.count ?? 0 },
+          products: { pendingModeration: pendingProducts, active: activeProducts },
+          orders: orderCounts,
+        },
+      });
+    } catch (err) {
+      console.error('[Admin Overview Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to load platform overview metrics.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+const adminUsersQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(50).default(20),
+  role: z.enum(['buyer', 'artisan', 'store_admin', 'platform_admin', 'all']).default('all'),
+  q: z.string().trim().max(120).optional(),
+});
+
+adminRouter.get(
+  '/users',
+  requireAuth,
+  requireExactRole('platform_admin'),
+  async (req: Request, res: Response) => {
+    const parsed = adminUsersQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid user query parameters.',
+          details: parsed.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const { page, pageSize, role, q } = parsed.data;
+    const offset = (page - 1) * pageSize;
+
+    try {
+      const conditions = [];
+      if (role !== 'all') {
+        conditions.push(eq(usersTable.role, role));
+      }
+      if (q) {
+        const pattern = `%${q}%`;
+        conditions.push(or(ilike(usersTable.displayName, pattern), ilike(usersTable.email, pattern)));
+      }
+      const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+
+      const [countRows, rows] = await Promise.all([
+        db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(usersTable)
+          .where(whereClause),
+        db
+          .select({
+            id: usersTable.id,
+            email: usersTable.email,
+            displayName: usersTable.displayName,
+            role: usersTable.role,
+            emailVerified: usersTable.emailVerified,
+            phoneVerified: usersTable.phoneVerified,
+            createdAt: usersTable.createdAt,
+            updatedAt: usersTable.updatedAt,
+          })
+          .from(usersTable)
+          .where(whereClause)
+          .orderBy(desc(usersTable.createdAt))
+          .limit(pageSize)
+          .offset(offset),
+      ]);
+
+      const total = countRows[0]?.count ?? 0;
+      res.json({
+        ok: true,
+        data: {
+          items: rows.map((u) => ({
+            ...u,
+            createdAt: u.createdAt.toISOString(),
+            updatedAt: u.updatedAt.toISOString(),
+          })),
+          total,
+          page,
+          pageSize,
+          hasNextPage: offset + rows.length < total,
+        },
+      });
+    } catch (err) {
+      console.error('[Admin Users Query Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to load platform users.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+const updateUserRoleSchema = z
+  .object({
+    role: z.enum(['buyer', 'artisan', 'store_admin', 'platform_admin']),
+  })
+  .strict();
+
+adminRouter.patch(
+  '/users/:id/role',
+  requireAuth,
+  requireExactRole('platform_admin'),
+  adminRoleUpdateRateLimit,
+  async (req: Request, res: Response) => {
+    const adminUser = req.user!;
+    const targetUserId = typeof req.params['id'] === 'string' ? req.params['id'] : '';
+    if (!isValidUuid(targetUserId)) {
+      res.status(400).json({
+        ok: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Invalid user ID.' },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const parsed = updateUserRoleSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid role update payload.',
+          details: parsed.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const nextRole = parsed.data.role;
+    if (targetUserId === adminUser.id && nextRole !== 'platform_admin') {
+      res.status(403).json({
+        ok: false,
+        error: {
+          code: 'FORBIDDEN',
+          message: 'Platform administrators cannot demote their own account.',
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    try {
+      const result = await db.transaction(async (tx) => {
+        const [target] = await tx
+          .select({
+            id: usersTable.id,
+            email: usersTable.email,
+            displayName: usersTable.displayName,
+            role: usersTable.role,
+            emailVerified: usersTable.emailVerified,
+            phoneVerified: usersTable.phoneVerified,
+            createdAt: usersTable.createdAt,
+            updatedAt: usersTable.updatedAt,
+          })
+          .from(usersTable)
+          .where(eq(usersTable.id, targetUserId))
+          .for('update');
+
+        if (!target) {
+          return { status: 404 as const, code: 'USER_NOT_FOUND', message: 'User not found.' };
+        }
+
+        if (target.role === nextRole) {
+          return {
+            status: 200 as const,
+            data: {
+              ...target,
+              createdAt: target.createdAt.toISOString(),
+              updatedAt: target.updatedAt.toISOString(),
+            },
+          };
+        }
+
+        if (target.role === 'platform_admin' && nextRole !== 'platform_admin') {
+          const activeAdmins = await tx
+            .select({ id: usersTable.id })
+            .from(usersTable)
+            .where(eq(usersTable.role, 'platform_admin'))
+            .for('update');
+
+          if (activeAdmins.length <= 1) {
+            return {
+              status: 409 as const,
+              code: 'LAST_PLATFORM_ADMIN_REQUIRED',
+              message: 'Cannot demote the last remaining platform administrator.',
+            };
+          }
+        }
+
+        const now = new Date();
+        const [updated] = await tx
+          .update(usersTable)
+          .set({ role: nextRole, updatedAt: now })
+          .where(eq(usersTable.id, targetUserId))
+          .returning({
+            id: usersTable.id,
+            email: usersTable.email,
+            displayName: usersTable.displayName,
+            role: usersTable.role,
+            emailVerified: usersTable.emailVerified,
+            phoneVerified: usersTable.phoneVerified,
+            createdAt: usersTable.createdAt,
+            updatedAt: usersTable.updatedAt,
+          });
+
+        const actorUuid = isValidUuid(adminUser.id)
+          ? adminUser.id
+          : '00000000-0000-4000-a000-000000000001';
+
+        await tx.insert(adminAuditLogsTable).values({
+          id: randomUUID(),
+          actorId: actorUuid,
+          action: 'UPDATE_USER_ROLE',
+          targetEntity: 'user',
+          targetId: targetUserId,
+          previousState: JSON.stringify({ role: target.role }),
+          newState: JSON.stringify({ role: nextRole }),
+          createdAt: now,
+        });
+
+        return {
+          status: 200 as const,
+          data: {
+            ...updated!,
+            createdAt: updated!.createdAt.toISOString(),
+            updatedAt: updated!.updatedAt.toISOString(),
+          },
+        };
+      });
+
+      if (result.status !== 200) {
+        res.status(result.status).json({
+          ok: false,
+          error: { code: result.code, message: result.message },
+        } satisfies ApiResponse<never>);
+        return;
+      }
+
+      res.json({ ok: true, data: result.data });
+    } catch (err) {
+      console.error('[Admin Update User Role Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to update user role.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+const adminStoresQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(50).default(20),
+  status: z
+    .enum(['pending', 'approved', 'changes_requested', 'rejected', 'suspended', 'archived', 'all'])
+    .default('all'),
+});
+
+adminRouter.get(
+  '/stores',
+  requireAuth,
+  requireExactRole('platform_admin'),
+  async (req: Request, res: Response) => {
+    const parsed = adminStoresQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid store listing parameters.',
+          details: parsed.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const { page, pageSize, status } = parsed.data;
+    const offset = (page - 1) * pageSize;
+
+    try {
+      const whereClause = status === 'all' ? undefined : eq(storesTable.status, status);
+
+      const [countRows, rows] = await Promise.all([
+        db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(storesTable)
+          .where(whereClause),
+        db
+          .select({
+            id: storesTable.id,
+            slug: storesTable.slug,
+            name: storesTable.name,
+            locationCity: storesTable.locationCity,
+            locationState: storesTable.locationState,
+            status: storesTable.status,
+            approvedAt: storesTable.approvedAt,
+            suspendedAt: storesTable.suspendedAt,
+            createdAt: storesTable.createdAt,
+          })
+          .from(storesTable)
+          .where(whereClause)
+          .orderBy(desc(storesTable.createdAt))
+          .limit(pageSize)
+          .offset(offset),
+      ]);
+
+      const storeIds = rows.map((r) => r.id);
+      const [memberCounts, appRows] =
+        storeIds.length > 0
+          ? await Promise.all([
+              db
+                .select({
+                  storeId: storeMembersTable.storeId,
+                  count: sql<number>`count(*)::int`,
+                })
+                .from(storeMembersTable)
+                .where(
+                  and(
+                    inArray(storeMembersTable.storeId, storeIds),
+                    eq(storeMembersTable.status, 'active'),
+                  ),
+                )
+                .groupBy(storeMembersTable.storeId),
+              db
+                .select({
+                  approvedStoreId: storeApplicationsTable.approvedStoreId,
+                  status: storeApplicationsTable.status,
+                })
+                .from(storeApplicationsTable)
+                .where(inArray(storeApplicationsTable.approvedStoreId, storeIds)),
+            ])
+          : [[], []];
+
+      const countMap = new Map(memberCounts.map((m) => [m.storeId, m.count]));
+      const appMap = new Map(
+        appRows
+          .filter((a) => a.approvedStoreId !== null)
+          .map((a) => [a.approvedStoreId!, a.status]),
+      );
+
+      const total = countRows[0]?.count ?? 0;
+      res.json({
+        ok: true,
+        data: {
+          items: rows.map((s) => ({
+            id: s.id,
+            slug: s.slug,
+            name: s.name,
+            locationCity: s.locationCity,
+            locationState: s.locationState,
+            status: s.status,
+            applicationStatus: appMap.get(s.id) ?? null,
+            activeMemberCount: countMap.get(s.id) ?? 0,
+            approvedAt: s.approvedAt ? s.approvedAt.toISOString() : null,
+            suspendedAt: s.suspendedAt ? s.suspendedAt.toISOString() : null,
+            createdAt: s.createdAt.toISOString(),
+          })),
+          total,
+          page,
+          pageSize,
+          hasNextPage: offset + rows.length < total,
+        },
+      });
+    } catch (err) {
+      console.error('[Admin Stores Query Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to load stores.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+const adminCertificatesQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(50).default(20),
+  status: z.enum(['active', 'revoked', 'all']).default('all'),
+});
+
+adminRouter.get(
+  '/certificates',
+  requireAuth,
+  requireExactRole('platform_admin'),
+  async (req: Request, res: Response) => {
+    const parsed = adminCertificatesQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid certificate query parameters.',
+          details: parsed.error.flatten().fieldErrors,
+        },
+      } satisfies ApiResponse<never>);
+      return;
+    }
+
+    const { page, pageSize, status } = parsed.data;
+    const offset = (page - 1) * pageSize;
+
+    try {
+      const whereClause =
+        status === 'all' ? undefined : eq(provenanceCertificatesTable.status, status);
+
+      const [countRows, rows] = await Promise.all([
+        db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(provenanceCertificatesTable)
+          .where(whereClause),
+        db
+          .select({
+            id: provenanceCertificatesTable.id,
+            certificateCode: provenanceCertificatesTable.certificateCode,
+            productId: provenanceCertificatesTable.productId,
+            productTitle: productsTable.title,
+            artisanId: provenanceCertificatesTable.artisanId,
+            artisanShopName: artisanProfilesTable.shopName,
+            verificationTier: provenanceCertificatesTable.verificationTier,
+            giAuthorizationStatus: provenanceCertificatesTable.giAuthorizationStatus,
+            status: provenanceCertificatesTable.status,
+            revocationReason: provenanceCertificatesTable.revocationReason,
+            issuedAt: provenanceCertificatesTable.issuedAt,
+            revokedAt: provenanceCertificatesTable.revokedAt,
+          })
+          .from(provenanceCertificatesTable)
+          .leftJoin(productsTable, eq(provenanceCertificatesTable.productId, productsTable.id))
+          .leftJoin(
+            artisanProfilesTable,
+            eq(provenanceCertificatesTable.artisanId, artisanProfilesTable.id),
+          )
+          .where(whereClause)
+          .orderBy(desc(provenanceCertificatesTable.issuedAt))
+          .limit(pageSize)
+          .offset(offset),
+      ]);
+
+      const total = countRows[0]?.count ?? 0;
+      res.json({
+        ok: true,
+        data: {
+          items: rows.map((c) => ({
+            ...c,
+            issuedAt: c.issuedAt.toISOString(),
+            revokedAt: c.revokedAt ? c.revokedAt.toISOString() : null,
+          })),
+          total,
+          page,
+          pageSize,
+          hasNextPage: offset + rows.length < total,
+        },
+      });
+    } catch (err) {
+      console.error('[Admin Certificates Query Error]', (err as Error).message);
+      res.status(500).json({
+        ok: false,
+        error: { code: 'DATABASE_ERROR', message: 'Failed to load provenance certificates.' },
+      } satisfies ApiResponse<never>);
+    }
+  },
+);
+
+adminRouter.get(
+  '/system-status',
+  requireAuth,
+  requireExactRole('platform_admin'),
+  (_req: Request, res: Response) => {
+    res.json({
+      ok: true,
+      data: {
+        environment: env.NODE_ENV,
+        aiServiceConfigured: Boolean(process.env['AI_SERVICE_API_KEY']?.trim()),
+        razorpayConfigured: Boolean(env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET),
+        razorpayWebhookConfigured: Boolean(env.RAZORPAY_WEBHOOK_SECRET),
+        supabaseConfigured: Boolean(env.SUPABASE_URL && env.SUPABASE_ANON_KEY),
+        emailOtpConfigured: Boolean(env.RESEND_API_KEY && env.OTP_PEPPER_SECRET),
+      },
+    });
   },
 );

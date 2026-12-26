@@ -12,6 +12,8 @@ import { artisansRouter } from './modules/artisans';
 import { adminRouter } from './modules/admin';
 import { paymentsRouter } from './modules/payments';
 import { provenanceRouter } from './modules/provenance/provenance.router';
+import { storeRouter } from './modules/store/store.router';
+import { storeAuthorizationsRouter } from './modules/store/storeAuthorizations.router';
 import { authenticateToken } from './middleware/authenticate';
 
 export const PRODUCTION_FRONTEND_ORIGIN = 'https://craft-sure-ai.vercel.app';
@@ -146,6 +148,8 @@ export function createApp(): express.Express {
   app.use('/api/admin', adminRouter);
   app.use('/api/payments', paymentsRouter);
   app.use('/api/provenance', provenanceRouter);
+  app.use('/api/store', storeRouter);
+  app.use('/api/artisan/store-authorizations', storeAuthorizationsRouter);
 
   // ── 404 handler ──────────────────────────────────────────────────────────
   app.use((_req: Request, res: Response) => {

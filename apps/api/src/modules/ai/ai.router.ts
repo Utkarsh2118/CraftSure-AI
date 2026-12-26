@@ -16,10 +16,17 @@ import {
   craftDefinitionsTable,
 } from '../../database';
 import { requireAuth } from '../../middleware/authenticate';
-import { requireRole } from '../../middleware/requireRole';
+import { requireExactRole } from '../../middleware/requireRole';
+import { createUserRateLimiter } from '../../middleware/rateLimit';
 import { fetchImagesForProducts, mapDbRowToProduct } from '../products/products.router';
 
 export const aiRouter: Router = Router();
+
+export const aiSyncRateLimit = createUserRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  maxRequests: 6,
+  message: 'Too many AI product index sync requests. Please wait before trying again.',
+});
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
@@ -331,7 +338,8 @@ aiRouter.post('/visual-search', async (req: Request, res: Response) => {
 aiRouter.post(
   '/sync-products',
   requireAuth,
-  requireRole('store_admin'),
+  requireExactRole('platform_admin'),
+  aiSyncRateLimit,
   async (_req: Request, res: Response) => {
     try {
       const rows = await db

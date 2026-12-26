@@ -67,11 +67,15 @@ export function requireExactRole(...allowedRoles: UserRole[]) {
     }
 
     if (!allowed.has(user.role)) {
+      const message =
+        allowedRoles.length === 1 && allowedRoles[0] === 'buyer'
+          ? 'Only verified buyer accounts can perform shopping and checkout actions.'
+          : 'You do not have the required role to access this resource.';
       const body: ApiResponse<never> = {
         ok: false,
         error: {
           code: 'FORBIDDEN',
-          message: 'Only verified buyer accounts can perform shopping and checkout actions.',
+          message,
         },
       };
       res.status(403).json(body);

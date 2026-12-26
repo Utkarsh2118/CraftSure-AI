@@ -1,7 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../../app';
-import { artisansMap } from './artisans.router';
+import {
+  artisansMap,
+  artisanApplyRateLimit,
+  artisanProfileUpdateRateLimit,
+} from './artisans.router';
 import { db, usersTable, artisanProfilesTable } from '../../database';
 import { DEMO_TOKENS } from '../../middleware/authenticate';
 
@@ -9,7 +13,9 @@ describe('Artisans API routes with PostgreSQL Persistence', () => {
   const app = createApp();
 
   beforeEach(() => {
-    // Clear out non-seed test entries
+    // Clear out non-seed test entries and reset rate limiters
+    artisanApplyRateLimit.reset();
+    artisanProfileUpdateRateLimit.reset();
     for (const key of Array.from(artisansMap.keys())) {
       if (key !== 'artisan-lucknow-01' && key !== 'artisan-varanasi-01') {
         artisansMap.delete(key);
@@ -54,11 +60,10 @@ describe('Artisans API routes with PostgreSQL Persistence', () => {
     expect(res.body.data.verificationTier).toBe('identity_verified'); // Pehchan card ID provided
     expect(res.body.data.giAuthorizationStatus).toBe('submitted_for_review'); // Not yet authorized until audited
 
-    // Verify retrieval by ID
-    const getRes = await request(app).get(`/api/artisans/${res.body.data.id}`);
-    expect(getRes.status).toBe(200);
-    expect(getRes.body.data.shopName).toBe('Madanpura Pure Weaves');
-    expect(getRes.body.data.craftSpecializations).toContain('banarasi-silk');
+    // Public GET /api/artisans/:id must NOT expose pending profiles
+    const publicGetRes = await request(app).get(`/api/artisans/${res.body.data.id}`);
+    expect(publicGetRes.status).toBe(404);
+    expect(publicGetRes.body.error.code).toBe('ARTISAN_NOT_FOUND');
   });
 
   it('rejects duplicate application from the same authenticated user with 409 Conflict', async () => {
@@ -408,6 +413,152 @@ describe('Artisans API routes with PostgreSQL Persistence', () => {
       expect(res.status).toBe(500);
       expect(res.body.ok).toBe(false);
       expect(res.body.error.code).toBe('DATABASE_ERROR');
+    });
+  });
+
+  describe('Public Artisan PII Protection', () => {
+    it('excludes sensitive PII and private document URLs from GET /api/artisans and GET /api/artisans/:id', async () => {
+      const listRes = await request(app).get('/api/artisans');
+      expect(listRes.status).toBe(200);
+      expect(listRes.body.data.length).toBeGreaterThan(0);
+
+      for (const item of listRes.body.data as Record<string, unknown>[]) {
+        expect(item).not.toHaveProperty('userId');
+        expect(item).not.toHaveProperty('artisanPehchanCardNumber');
+        expect(item).not.toHaveProperty('giAuthorizedUserNumber');
+        expect(item).not.toHaveProperty('giCertificateDocumentUrl');
+        expect(item).not.toHaveProperty('giCertificateUrl');
+        expect(item).not.toHaveProperty('approvalNote');
+        expect(item.approvalStatus).toBe('approved');
+      }
+
+      const detailRes = await request(app).get('/api/artisans/artisan-lucknow-01');
+      expect(detailRes.status).toBe(200);
+      expect(detailRes.body.data).not.toHaveProperty('userId');
+      expect(detailRes.body.data).not.toHaveProperty('artisanPehchanCardNumber');
+      expect(detailRes.body.data).not.toHaveProperty('giAuthorizedUserNumber');
+      expect(detailRes.body.data).not.toHaveProperty('giCertificateDocumentUrl');
+      expect(detailRes.body.data).not.toHaveProperty('approvalNote');
+      expect(detailRes.body.data.shopName).toBe('Awadh Heritage Crafts');
+    });
+
+    it('returns 404 on GET /api/artisans/:id for rejected or suspended profiles', async () => {
+      artisansMap.set('artisan-rejected-01', {
+        id: 'artisan-rejected-01',
+        userId: 'user-rejected-01',
+        shopName: 'Rejected Workshop',
+        bio: 'Hidden',
+        districtId: 'dist-lucknow',
+        location: { city: 'Lucknow', state: 'Uttar Pradesh' },
+        craftSpecializations: ['lucknow-chikankari'],
+        approvalStatus: 'rejected',
+        approvalNote: 'Internal rejection reason',
+        verificationTier: 'unverified',
+        artisanPehchanCardNumber: 'PRIVATE-ID',
+        giAuthorizationStatus: 'none',
+        giAuthorizedUserNumber: null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+
+      const res = await request(app).get('/api/artisans/artisan-rejected-01');
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('ARTISAN_NOT_FOUND');
+    });
+  });
+
+  describe('PATCH /api/artisans/me Profile Update API', () => {
+    it('rejects unauthenticated requests with 401 and non-artisan roles with 403', async () => {
+      const unauth = await request(app).patch('/api/artisans/me').send({ bio: 'New bio' });
+      expect(unauth.status).toBe(401);
+
+      for (const token of ['demo-buyer', 'demo-store-admin', 'demo-platform-admin']) {
+        const res = await request(app)
+          .patch('/api/artisans/me')
+          .set('Authorization', `Bearer ${token}`)
+          .send({ bio: 'New bio' });
+        expect(res.status).toBe(403);
+      }
+    });
+
+    it('rejects attempts to modify statutory or protected fields', async () => {
+      const res = await request(app)
+        .patch('/api/artisans/me')
+        .set('Authorization', 'Bearer demo-artisan')
+        .send({
+          bio: 'Updated bio',
+          approvalStatus: 'approved',
+          giAuthorizationStatus: 'gi_authorized_user',
+          verificationTier: 'master_craftsperson',
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('VALIDATION_ERROR');
+    });
+
+    it('updates editable fields for the authenticated artisan and preserves verification status', async () => {
+      artisansMap.set('artisan-demo-01', {
+        id: 'artisan-demo-01',
+        userId: 'user-artisan-01',
+        shopName: 'Demo Silk Studio',
+        bio: 'Old bio',
+        districtId: 'dist-varanasi',
+        clusterOrVillage: 'Madanpura',
+        location: { city: 'Varanasi', state: 'Uttar Pradesh' },
+        craftSpecializations: ['banarasi-silk'],
+        approvalStatus: 'approved',
+        approvalNote: 'Verified',
+        verificationTier: 'identity_verified',
+        artisanPehchanCardNumber: 'UP/VNS/001',
+        giAuthorizationStatus: 'submitted_for_review',
+        giAuthorizedUserNumber: null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+
+      const res = await request(app)
+        .patch('/api/artisans/me')
+        .set('Authorization', 'Bearer demo-artisan')
+        .send({
+          bio: 'Updated pure silk handloom bio.',
+          clusterOrVillage: 'Chowk Heritage Cluster',
+          locationCity: 'Varanasi',
+          craftSpecializations: ['banarasi-silk', 'zari-zardozi'],
+        });
+
+      expect(res.status).toBe(200);
+      expect(res.body.ok).toBe(true);
+      expect(res.body.data.bio).toBe('Updated pure silk handloom bio.');
+      expect(res.body.data.clusterOrVillage).toBe('Chowk Heritage Cluster');
+      expect(res.body.data.verificationTier).toBe('identity_verified');
+      expect(res.body.data.giAuthorizationStatus).toBe('submitted_for_review');
+    });
+
+    it('returns 404 when authenticated artisan has no profile', async () => {
+      const res = await request(app)
+        .patch('/api/artisans/me')
+        .set('Authorization', 'Bearer demo-artisan')
+        .send({ bio: 'No profile yet' });
+
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('ARTISAN_NOT_FOUND');
+    });
+
+    it('enforces per-user rate limit on POST /api/artisans/apply', async () => {
+      for (let i = 1; i <= 5; i += 1) {
+        const res = await request(app)
+          .post('/api/artisans/apply')
+          .set('Authorization', 'Bearer demo-buyer')
+          .send({});
+        expect(res.status).toBe(400);
+      }
+
+      const blocked = await request(app)
+        .post('/api/artisans/apply')
+        .set('Authorization', 'Bearer demo-buyer')
+        .send({});
+      expect(blocked.status).toBe(429);
+      expect(blocked.body.error.code).toBe('RATE_LIMIT_EXCEEDED');
     });
   });
 });

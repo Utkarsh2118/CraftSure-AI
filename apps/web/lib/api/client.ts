@@ -396,13 +396,9 @@ export interface AdminOrderItem {
   id: string;
   buyerId: string | null;
   buyerName: string;
-  buyerEmail: string;
-  buyerPhone: string;
   status: string;
   paymentMethod: string;
   paymentStatus: string;
-  razorpayOrderId: string | null;
-  razorpayPaymentId: string | null;
   totalInPaise: number;
   shippingCity: string;
   shippingState: string;
@@ -693,8 +689,16 @@ export const api = {
     return data;
   },
 
-  async getAdminAuditLogs(token: string): Promise<AdminAuditLogEntry[]> {
-    return fetchAuthenticated<AdminAuditLogEntry[]>(`${API_BASE}/admin/audit-logs`, {
+  async getAdminAuditLogs(
+    token: string,
+    params?: AdminAuditLogsQueryParams,
+  ): Promise<PaginatedResponse<AdminAuditLogEntry>> {
+    const url = new URL(`${API_BASE}/admin/audit-logs`);
+    if (params?.page !== undefined) url.searchParams.set('page', String(params.page));
+    if (params?.pageSize !== undefined) url.searchParams.set('pageSize', String(params.pageSize));
+    if (params?.entity && params.entity !== 'all') url.searchParams.set('entity', params.entity);
+    if (params?.q) url.searchParams.set('q', params.q);
+    return fetchAuthenticated<PaginatedResponse<AdminAuditLogEntry>>(url.toString(), {
       token,
     });
   },
@@ -1041,7 +1045,741 @@ export const api = {
       },
     );
   },
+
+  // ── Phase 1.2 Step 2A: Artisan Studio Profile & Orders API ──────────────────
+  async updateMyArtisanProfile(
+    payload: UpdateArtisanProfileInput,
+    token: string,
+  ): Promise<ArtisanProfile> {
+    const sanitizedBody: UpdateArtisanProfileInput = {
+      ...(payload.bio !== undefined ? { bio: payload.bio } : {}),
+      ...(payload.clusterOrVillage !== undefined
+        ? { clusterOrVillage: payload.clusterOrVillage }
+        : {}),
+      ...(payload.locationCity !== undefined ? { locationCity: payload.locationCity } : {}),
+      ...(payload.craftSpecializations !== undefined
+        ? { craftSpecializations: payload.craftSpecializations }
+        : {}),
+    };
+
+    return fetchAuthenticated<ArtisanProfile>(buildApiUrl('/artisans/me'), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(sanitizedBody),
+      token,
+    });
+  },
+
+  async getArtisanOrders(
+    token: string,
+    params?: ArtisanOrderQueryParams,
+  ): Promise<ArtisanOrdersResponse> {
+    const url = new URL(buildApiUrl('/orders/artisan/mine'));
+    if (params?.page !== undefined) {
+      url.searchParams.set('page', String(params.page));
+    }
+    if (params?.pageSize !== undefined) {
+      url.searchParams.set('pageSize', String(params.pageSize));
+    }
+    if (params?.status !== undefined) {
+      url.searchParams.set('status', params.status);
+    }
+
+    return fetchAuthenticated<ArtisanOrdersResponse>(url.toString(), {
+      token,
+    });
+  },
+
+  async updateArtisanOrderStatus(
+    id: string,
+    payload: { status: 'shipped' },
+    token: string,
+  ): Promise<ArtisanOrderStatusUpdateResponse> {
+    return fetchAuthenticated<ArtisanOrderStatusUpdateResponse>(
+      buildApiUrl(`/orders/artisan/${encodeURIComponent(id)}/status`),
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: payload.status }),
+        token,
+      },
+    );
+  },
+
+  // ── Phase 1.3.5: Store Admin Workspace APIs ─────────────────────────────────
+  async getMyStores(token: string): Promise<StoreMembershipSummary[]> {
+    return fetchAuthenticated<StoreMembershipSummary[]>(buildApiUrl('/store/me'), { token });
+  },
+
+  async getStoreDetails(storeId: string, token: string): Promise<StoreDetailsResponse> {
+    return fetchAuthenticated<StoreDetailsResponse>(
+      buildApiUrl(`/store/${encodeURIComponent(storeId)}`),
+      { token },
+    );
+  },
+
+  async getStoreProducts(storeId: string, token: string): Promise<StoreOwnedProduct[]> {
+    return fetchAuthenticated<StoreOwnedProduct[]>(
+      buildApiUrl(`/store/${encodeURIComponent(storeId)}/products`),
+      { token },
+    );
+  },
+
+  async createStoreProduct(
+    storeId: string,
+    payload: CreateStoreProductInput,
+    token: string,
+  ): Promise<StoreOwnedProduct> {
+    return fetchAuthenticated<StoreOwnedProduct>(
+      buildApiUrl(`/store/${encodeURIComponent(storeId)}/products`),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        token,
+      },
+    );
+  },
+
+  async updateStoreProduct(
+    storeId: string,
+    productId: string,
+    payload: UpdateStoreProductInput,
+    token: string,
+  ): Promise<StoreOwnedProduct> {
+    return fetchAuthenticated<StoreOwnedProduct>(
+      buildApiUrl(`/store/${encodeURIComponent(storeId)}/products/${encodeURIComponent(productId)}`),
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        token,
+      },
+    );
+  },
+
+  async getStoreListings(storeId: string, token: string): Promise<StoreListingItem[]> {
+    return fetchAuthenticated<StoreListingItem[]>(
+      buildApiUrl(`/store/${encodeURIComponent(storeId)}/listings`),
+      { token },
+    );
+  },
+
+  async createStoreListing(
+    storeId: string,
+    payload: CreateStoreListingInput,
+    token: string,
+  ): Promise<StoreListingItem> {
+    return fetchAuthenticated<StoreListingItem>(
+      buildApiUrl(`/store/${encodeURIComponent(storeId)}/listings`),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        token,
+      },
+    );
+  },
+
+  async updateStoreListing(
+    storeId: string,
+    listingId: string,
+    payload: UpdateStoreListingInput,
+    token: string,
+  ): Promise<StoreListingItem> {
+    return fetchAuthenticated<StoreListingItem>(
+      buildApiUrl(`/store/${encodeURIComponent(storeId)}/listings/${encodeURIComponent(listingId)}`),
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        token,
+      },
+    );
+  },
+
+  async adjustStoreInventory(
+    storeId: string,
+    listingId: string,
+    payload: AdjustStoreInventoryInput,
+    token: string,
+  ): Promise<AdjustStoreInventoryResponse> {
+    return fetchAuthenticated<AdjustStoreInventoryResponse>(
+      buildApiUrl(
+        `/store/${encodeURIComponent(storeId)}/inventory/${encodeURIComponent(listingId)}`,
+      ),
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        token,
+      },
+    );
+  },
+
+  async getStoreOrders(storeId: string, token: string): Promise<StoreOrderSummary[]> {
+    return fetchAuthenticated<StoreOrderSummary[]>(
+      buildApiUrl(`/store/${encodeURIComponent(storeId)}/orders`),
+      { token },
+    );
+  },
+
+  async fulfillStoreOrder(
+    storeId: string,
+    orderId: string,
+    token: string,
+  ): Promise<StoreOrderLineItem[]> {
+    return fetchAuthenticated<StoreOrderLineItem[]>(
+      buildApiUrl(
+        `/store/${encodeURIComponent(storeId)}/orders/${encodeURIComponent(orderId)}/fulfill`,
+      ),
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'shipped' }),
+        token,
+      },
+    );
+  },
+
+  async getStoreMembers(storeId: string, token: string): Promise<StoreMemberDto[]> {
+    return fetchAuthenticated<StoreMemberDto[]>(
+      buildApiUrl(`/store/${encodeURIComponent(storeId)}/members`),
+      { token },
+    );
+  },
+
+  async addStoreMember(
+    storeId: string,
+    payload: { userId: string; memberRole: 'manager' | 'staff' },
+    token: string,
+  ): Promise<StoreMemberDto> {
+    return fetchAuthenticated<StoreMemberDto>(
+      buildApiUrl(`/store/${encodeURIComponent(storeId)}/members`),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        token,
+      },
+    );
+  },
+
+  async updateStoreMember(
+    storeId: string,
+    memberId: string,
+    payload: { memberRole?: 'owner' | 'manager' | 'staff'; status?: 'active' | 'inactive' | 'revoked' },
+    token: string,
+  ): Promise<StoreMemberDto> {
+    return fetchAuthenticated<StoreMemberDto>(
+      buildApiUrl(`/store/${encodeURIComponent(storeId)}/members/${encodeURIComponent(memberId)}`),
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        token,
+      },
+    );
+  },
+
+  async updateStoreSettings(
+    storeId: string,
+    payload: { name?: string; description?: string; locationCity?: string },
+    token: string,
+  ): Promise<StoreDetailsResponse> {
+    return fetchAuthenticated<StoreDetailsResponse>(
+      buildApiUrl(`/store/${encodeURIComponent(storeId)}/settings`),
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        token,
+      },
+    );
+  },
+
+  async getStoreAuthorizations(
+    storeId: string,
+    token: string,
+  ): Promise<StoreAuthorizationSummary[]> {
+    return fetchAuthenticated<StoreAuthorizationSummary[]>(
+      buildApiUrl(`/store/${encodeURIComponent(storeId)}/authorizations`),
+      { token },
+    );
+  },
+
+  // ── Phase 1.4.2: Platform Admin Workspace APIs ──────────────────────────────
+  async getAdminOverview(token: string): Promise<AdminOverviewResponse> {
+    return fetchAuthenticated<AdminOverviewResponse>(buildApiUrl('/admin/overview'), { token });
+  },
+
+  async getAdminUsers(
+    token: string,
+    params?: AdminUsersQueryParams,
+  ): Promise<PaginatedResponse<AdminUserDto>> {
+    const url = new URL(buildApiUrl('/admin/users'));
+    if (params?.page !== undefined) url.searchParams.set('page', String(params.page));
+    if (params?.pageSize !== undefined) url.searchParams.set('pageSize', String(params.pageSize));
+    if (params?.role !== undefined) url.searchParams.set('role', params.role);
+    if (params?.q !== undefined && params.q.trim() !== '') url.searchParams.set('q', params.q.trim());
+    return fetchAuthenticated<PaginatedResponse<AdminUserDto>>(url.toString(), { token });
+  },
+
+  async updateAdminUserRole(
+    userId: string,
+    role: UserRole,
+    token: string,
+  ): Promise<AdminUserDto> {
+    return fetchAuthenticated<AdminUserDto>(
+      buildApiUrl(`/admin/users/${encodeURIComponent(userId)}/role`),
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role }),
+        token,
+      },
+    );
+  },
+
+  async getAdminStores(
+    token: string,
+    params?: AdminStoresQueryParams,
+  ): Promise<PaginatedResponse<AdminStoreDto>> {
+    const url = new URL(buildApiUrl('/admin/stores'));
+    if (params?.page !== undefined) url.searchParams.set('page', String(params.page));
+    if (params?.pageSize !== undefined) url.searchParams.set('pageSize', String(params.pageSize));
+    if (params?.status !== undefined) {
+      url.searchParams.set('status', params.status);
+    }
+    return fetchAuthenticated<PaginatedResponse<AdminStoreDto>>(url.toString(), { token });
+  },
+
+  async getAdminCertificates(
+    token: string,
+    params?: AdminCertificatesQueryParams,
+  ): Promise<PaginatedResponse<AdminCertificateDto>> {
+    const url = new URL(buildApiUrl('/admin/certificates'));
+    if (params?.page !== undefined) url.searchParams.set('page', String(params.page));
+    if (params?.pageSize !== undefined) url.searchParams.set('pageSize', String(params.pageSize));
+    if (params?.status !== undefined) {
+      url.searchParams.set('status', params.status);
+    }
+    return fetchAuthenticated<PaginatedResponse<AdminCertificateDto>>(url.toString(), { token });
+  },
+
+  async getAdminSystemStatus(token: string): Promise<AdminSystemStatusDto> {
+    return fetchAuthenticated<AdminSystemStatusDto>(buildApiUrl('/admin/system-status'), {
+      token,
+    });
+  },
+
+  async getAdminStoreApplications(token: string): Promise<AdminStoreApplicationDto[]> {
+    return fetchAuthenticated<AdminStoreApplicationDto[]>(
+      buildApiUrl('/admin/store-applications'),
+      { token },
+    );
+  },
+
+  async decideAdminStoreApplication(
+    applicationId: string,
+    payload: { decision: 'approve' | 'reject' | 'changes_requested'; reviewNote?: string },
+    token: string,
+  ): Promise<{ application: AdminStoreApplicationDto; store: AdminStoreDto | null }> {
+    return fetchAuthenticated<{ application: AdminStoreApplicationDto; store: AdminStoreDto | null }>(
+      buildApiUrl(`/admin/store-applications/${encodeURIComponent(applicationId)}/decision`),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        token,
+      },
+    );
+  },
+
+  async updateAdminStoreStatus(
+    storeId: string,
+    payload: { status: 'approved' | 'suspended' | 'archived'; reason?: string },
+    token: string,
+  ): Promise<AdminStoreDto> {
+    return fetchAuthenticated<AdminStoreDto>(
+      buildApiUrl(`/admin/stores/${encodeURIComponent(storeId)}/status`),
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        token,
+      },
+    );
+  },
+
+  async syncAiProducts(token: string): Promise<Record<string, unknown>> {
+    return fetchAuthenticated<Record<string, unknown>>(buildApiUrl('/ai/sync-products'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+      token,
+    });
+  },
+
+  async reconcileExpiredAdminOrders(
+    token: string,
+    ttlMinutes = 30,
+  ): Promise<{ releasedOrderIds: string[] }> {
+    return fetchAuthenticated<{ releasedOrderIds: string[] }>(
+      buildApiUrl('/admin/orders/reconcile-expired'),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ttlMinutes }),
+        token,
+      },
+    );
+  },
 };
+
+export interface UpdateArtisanProfileInput {
+  readonly bio?: string | undefined;
+  readonly clusterOrVillage?: string | null | undefined;
+  readonly locationCity?: string | undefined;
+  readonly craftSpecializations?: string[] | undefined;
+}
+
+export interface ArtisanOrderSummary {
+  readonly id: string;
+  readonly status: Order['status'];
+  readonly paymentMethod: string;
+  readonly paymentStatus: 'pending' | 'paid' | 'failed' | 'refunded';
+  readonly shippingDestination: {
+    readonly recipientName: string;
+    readonly city: string;
+    readonly state: string;
+    readonly pincode: string;
+    readonly country: string;
+  };
+  readonly lineItems: Order['lineItems'];
+  readonly artisanSubtotalInPaise: number;
+  readonly isMultiArtisanOrder: boolean;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface ArtisanOrderQueryParams {
+  readonly page?: number | undefined;
+  readonly pageSize?: number | undefined;
+  readonly status?: string | undefined;
+}
+
+export type ArtisanOrdersResponse = PaginatedResponse<ArtisanOrderSummary>;
+
+export interface ArtisanOrderStatusUpdateResponse {
+  readonly id: string;
+  readonly status: Order['status'];
+  readonly updatedAt: string;
+}
+
+export type StoreMemberRole = 'owner' | 'manager' | 'staff';
+
+export interface StoreMembershipSummary {
+  readonly storeId: string;
+  readonly slug: string;
+  readonly name: string;
+  readonly description: string;
+  readonly locationCity: string;
+  readonly locationState: string;
+  readonly status: string;
+  readonly memberRole: StoreMemberRole;
+  readonly memberStatus: string;
+  readonly acceptedAt: string | null;
+}
+
+export interface StoreDetailsResponse {
+  readonly id: string;
+  readonly slug: string;
+  readonly name: string;
+  readonly description: string;
+  readonly districtId: string | null;
+  readonly locationCity: string;
+  readonly locationState: string;
+  readonly status: string;
+  readonly memberRole?: StoreMemberRole;
+  readonly approvedAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export type StoreProductCategory =
+  | 'textiles_handloom'
+  | 'metal_glass'
+  | 'woodwork'
+  | 'pottery_ceramics'
+  | 'natural_fibre'
+  | 'stone_inlay'
+  | 'leather_craft'
+  | 'other';
+
+export interface StoreOwnedProduct {
+  readonly id: string;
+  readonly ownerType: 'store';
+  readonly ownerStoreId: string;
+  readonly title: string;
+  readonly description: string;
+  readonly category: StoreProductCategory | null;
+  readonly craftType: string;
+  readonly priceInPaise: number;
+  readonly stockCount: number;
+  readonly status: 'draft' | 'active' | 'out_of_stock' | 'archived';
+  readonly tags: string[];
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface CreateStoreProductInput {
+  readonly title: string;
+  readonly description?: string;
+  readonly category: StoreProductCategory;
+  readonly craftType: string;
+  readonly priceInPaise: number;
+  readonly stockCount?: number;
+  readonly tags?: string[];
+}
+
+export interface UpdateStoreProductInput {
+  readonly title?: string;
+  readonly description?: string;
+  readonly priceInPaise?: number;
+  readonly stockCount?: number;
+  readonly status?: 'draft' | 'out_of_stock' | 'archived';
+  readonly tags?: string[];
+}
+
+export interface StoreListingItem {
+  readonly id: string;
+  readonly storeId: string;
+  readonly productId: string;
+  readonly authorizationId: string | null;
+  readonly listingStatus: 'draft' | 'active' | 'paused' | 'out_of_stock' | 'archived';
+  readonly storePriceInPaise: number;
+  readonly stockCount: number;
+  readonly sku: string | null;
+  readonly isFeatured: boolean;
+  readonly productTitle?: string;
+  readonly productOwnerType?: 'artisan' | 'store' | 'legacy_unowned';
+  readonly productStatus?: string;
+  readonly productArtisanId?: string | null;
+  readonly updatedAt: string;
+}
+
+export interface CreateStoreListingInput {
+  readonly productId: string;
+  readonly authorizationId?: string;
+  readonly storePriceInPaise: number;
+  readonly stockCount?: number;
+  readonly sku?: string;
+  readonly listingStatus?: 'draft' | 'active';
+}
+
+export interface UpdateStoreListingInput {
+  readonly listingStatus?: 'draft' | 'active' | 'paused' | 'out_of_stock' | 'archived';
+  readonly storePriceInPaise?: number;
+  readonly sku?: string | null;
+  readonly isFeatured?: boolean;
+}
+
+export interface AdjustStoreInventoryInput {
+  readonly delta: number;
+  readonly reason: 'manual_adjustment' | 'restock' | 'initial_stock';
+  readonly idempotencyKey: string;
+}
+
+export interface AdjustStoreInventoryResponse {
+  readonly listing: StoreListingItem;
+  readonly ledger: {
+    readonly id: string;
+    readonly delta: number;
+    readonly previousStock: number;
+    readonly newStock: number;
+    readonly reason: string;
+    readonly idempotencyKey: string | null;
+    readonly createdAt: string;
+  };
+}
+
+export interface StoreOrderLineItem {
+  readonly id: string;
+  readonly productId: string | null;
+  readonly storeProductId: string | null;
+  readonly quantity: number;
+  readonly snapshotPriceInPaise: number;
+  readonly snapshotLineSubtotalInPaise: number;
+  readonly snapshotTitle: string;
+  readonly snapshotImageUrl: string | null;
+  readonly snapshotOwnerType: string | null;
+  readonly fulfillmentStatus: string;
+}
+
+export interface StoreOrderSummary {
+  readonly id: string;
+  readonly orderStatus: Order['status'];
+  readonly paymentMethod: string;
+  readonly paymentStatus: 'pending' | 'paid' | 'failed' | 'refunded';
+  readonly shippingDestination: {
+    readonly recipientName: string;
+    readonly city: string;
+    readonly state: string;
+    readonly pincode: string;
+    readonly country: string;
+  };
+  readonly storeSubtotalInPaise: number;
+  readonly isMultiStoreOrder: boolean;
+  readonly lineItems: StoreOrderLineItem[];
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface StoreMemberDto {
+  readonly id: string;
+  readonly userId: string;
+  readonly displayName?: string;
+  readonly memberRole: StoreMemberRole;
+  readonly status: 'pending_invite' | 'active' | 'inactive' | 'revoked';
+  readonly acceptedAt: string | null;
+  readonly createdAt: string;
+}
+
+export interface StoreAuthorizationSummary {
+  readonly id: string;
+  readonly storeId: string;
+  readonly artisanId: string;
+  readonly productId: string | null;
+  readonly status: 'pending_artisan_consent' | 'active' | 'rejected' | 'revoked' | 'expired';
+  readonly expiresAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface AdminOverviewResponse {
+  readonly users: {
+    readonly total: number;
+    readonly byRole: {
+      readonly buyer: number;
+      readonly artisan: number;
+      readonly store_admin: number;
+      readonly platform_admin: number;
+    };
+  };
+  readonly stores: {
+    readonly total: number;
+    readonly approved: number;
+    readonly suspended: number;
+    readonly pending: number;
+  };
+  readonly storeApplications: {
+    readonly pending: number;
+  };
+  readonly artisans: {
+    readonly pendingVerification: number;
+  };
+  readonly products: {
+    readonly pendingModeration: number;
+    readonly active: number;
+  };
+  readonly orders: {
+    readonly total: number;
+    readonly confirmed: number;
+    readonly shipped: number;
+    readonly delivered: number;
+    readonly cancelled: number;
+  };
+}
+
+export interface AdminUserDto {
+  readonly id: string;
+  readonly email: string;
+  readonly displayName: string;
+  readonly role: UserRole;
+  readonly emailVerified: boolean;
+  readonly phoneVerified: boolean;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface AdminAuditLogsQueryParams {
+  readonly page?: number;
+  readonly pageSize?: number;
+  readonly entity?: string;
+  readonly q?: string;
+}
+
+export interface AdminUsersQueryParams {
+  readonly page?: number;
+  readonly pageSize?: number;
+  readonly role?: UserRole | 'all';
+  readonly q?: string;
+}
+
+export interface AdminStoreDto {
+  readonly id: string;
+  readonly slug: string;
+  readonly name: string;
+  readonly locationCity: string;
+  readonly locationState: string;
+  readonly status: 'pending' | 'approved' | 'changes_requested' | 'rejected' | 'suspended' | 'archived';
+  readonly applicationStatus: string | null;
+  readonly activeMemberCount: number;
+  readonly approvedAt: string | null;
+  readonly suspendedAt: string | null;
+  readonly createdAt: string;
+}
+
+export interface AdminStoresQueryParams {
+  readonly page?: number;
+  readonly pageSize?: number;
+  readonly status?: AdminStoreDto['status'] | 'all';
+}
+
+export interface AdminCertificateDto {
+  readonly id: string;
+  readonly certificateCode: string;
+  readonly productId: string;
+  readonly productTitle: string | null;
+  readonly artisanId: string;
+  readonly artisanShopName: string | null;
+  readonly verificationTier: VerificationTier;
+  readonly giAuthorizationStatus: GiAuthorizationStatus;
+  readonly status: 'active' | 'revoked';
+  readonly revocationReason: string | null;
+  readonly issuedAt: string;
+  readonly revokedAt: string | null;
+}
+
+export interface AdminCertificatesQueryParams {
+  readonly page?: number;
+  readonly pageSize?: number;
+  readonly status?: 'active' | 'revoked' | 'all';
+}
+
+export interface AdminSystemStatusDto {
+  readonly environment: string;
+  readonly aiServiceConfigured: boolean;
+  readonly razorpayConfigured: boolean;
+  readonly razorpayWebhookConfigured: boolean;
+  readonly supabaseConfigured: boolean;
+  readonly emailOtpConfigured: boolean;
+}
+
+export interface AdminStoreApplicationDto {
+  readonly id: string;
+  readonly applicantUserId: string;
+  readonly proposedSlug: string;
+  readonly proposedName: string;
+  readonly description: string;
+  readonly locationCity: string;
+  readonly locationState: string;
+  readonly status: 'pending' | 'approved' | 'changes_requested' | 'rejected';
+  readonly reviewNote: string | null;
+  readonly approvedStoreId: string | null;
+  readonly createdAt: string;
+}
 
 export const apiClient = api;
 export default api;

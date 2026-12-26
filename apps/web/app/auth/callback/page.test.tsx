@@ -305,7 +305,7 @@ describe('AuthCallbackPage OAuth & Password Recovery Routing', () => {
       });
 
       expect(unsubscribeSpy).toHaveBeenCalledTimes(1);
-      expect(mockReplace).toHaveBeenCalledWith('/admin');
+      expect(mockReplace).toHaveBeenCalledWith('/store/dashboard');
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5000);
