@@ -23,26 +23,32 @@ export default function ArtisanProfilePage() {
 
   const activeProfile = studio?.artisanProfile ?? fetchedProfile;
 
-  const [bio, setBio] = useState('');
-  const [clusterOrVillage, setClusterOrVillage] = useState('');
-  const [locationCity, setLocationCity] = useState('');
-  const [craftSpecializationsInput, setCraftSpecializationsInput] = useState('');
-  const [initializedForId, setInitializedForId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<{
+    bio?: string;
+    clusterOrVillage?: string;
+    locationCity?: string;
+    craftSpecializationsInput?: string;
+  } | null>(null);
 
-  const [isDirty, setIsDirty] = useState(false);
+  const bio = draft?.bio ?? activeProfile?.bio ?? '';
+  const clusterOrVillage = draft?.clusterOrVillage ?? activeProfile?.clusterOrVillage ?? '';
+  const locationCity = draft?.locationCity ?? activeProfile?.location.city ?? '';
+  const craftSpecializationsInput =
+    draft?.craftSpecializationsInput ?? activeProfile?.craftSpecializations.join(', ') ?? '';
+
+  const isDirty = draft !== null;
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
 
   useEffect(() => {
-    if (studio?.artisanProfile) {
-      setLoading(false);
+    if (studio?.artisanProfile || !token) {
       return;
     }
-    if (!token) return;
 
     let active = true;
-    void (async () => {
+    void Promise.resolve().then(async () => {
+      if (!active) return;
       setLoading(true);
       setLoadError(null);
       try {
@@ -55,22 +61,12 @@ export default function ArtisanProfilePage() {
       } finally {
         if (active) setLoading(false);
       }
-    })();
+    });
 
     return () => {
       active = false;
     };
   }, [studio?.artisanProfile, token]);
-
-  useEffect(() => {
-    if (!activeProfile || initializedForId === activeProfile.id) return;
-    setBio(activeProfile.bio ?? '');
-    setClusterOrVillage(activeProfile.clusterOrVillage ?? '');
-    setLocationCity(activeProfile.location.city ?? '');
-    setCraftSpecializationsInput(activeProfile.craftSpecializations.join(', '));
-    setInitializedForId(activeProfile.id);
-    setIsDirty(false);
-  }, [activeProfile, initializedForId]);
 
   useEffect(() => {
     if (!isDirty) return;
@@ -121,7 +117,7 @@ export default function ArtisanProfilePage() {
         token,
       );
       setFetchedProfile(updated);
-      setIsDirty(false);
+      setDraft(null);
       setSaveSuccess('Workshop profile updated successfully.');
       if (studio?.refreshStudioProfile) {
         await studio.refreshStudioProfile();
@@ -195,8 +191,8 @@ export default function ArtisanProfilePage() {
                 maxLength={2000}
                 value={bio}
                 onChange={(e) => {
-                  setBio(e.target.value);
-                  setIsDirty(true);
+                  const value = e.target.value;
+                  setDraft((prev) => ({ ...prev, bio: value }));
                 }}
                 placeholder="Share your craft heritage, techniques, and workshop story..."
                 className={styles.textarea}
@@ -209,8 +205,8 @@ export default function ArtisanProfilePage() {
               required
               value={locationCity}
               onChange={(e) => {
-                setLocationCity(e.target.value);
-                setIsDirty(true);
+                const value = e.target.value;
+                setDraft((prev) => ({ ...prev, locationCity: value }));
               }}
               placeholder="e.g. Varanasi"
             />
@@ -220,8 +216,8 @@ export default function ArtisanProfilePage() {
               label="Cluster or Village"
               value={clusterOrVillage}
               onChange={(e) => {
-                setClusterOrVillage(e.target.value);
-                setIsDirty(true);
+                const value = e.target.value;
+                setDraft((prev) => ({ ...prev, clusterOrVillage: value }));
               }}
               placeholder="e.g. Madanpura Weavers Colony"
             />
@@ -232,8 +228,8 @@ export default function ArtisanProfilePage() {
               required
               value={craftSpecializationsInput}
               onChange={(e) => {
-                setCraftSpecializationsInput(e.target.value);
-                setIsDirty(true);
+                const value = e.target.value;
+                setDraft((prev) => ({ ...prev, craftSpecializationsInput: value }));
               }}
               hint="Up to 10 specializations, e.g. banarasi-silk, zari-zardozi"
             />

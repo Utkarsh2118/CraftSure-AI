@@ -62,7 +62,13 @@ export default function StoreDashboardLayout({
       return;
     }
 
-    void loadMyStores(token);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return loadMyStores(token);
+    });
+    return () => {
+      active = false;
+    };
   }, [authLoading, user, token, profile, isPlatformAdmin, router, pathname, loadMyStores]);
 
   if (authLoading || isCheckingStores) {

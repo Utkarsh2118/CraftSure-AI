@@ -45,8 +45,25 @@ export default function PlatformAdminOverviewPage() {
 
   useEffect(() => {
     if (!token || profile?.role !== 'platform_admin') return;
-    void loadOverview(token);
-  }, [token, profile?.role, loadOverview]);
+    let active = true;
+    void api
+      .getAdminOverview(token)
+      .then((data) => {
+        if (!active) return;
+        setOverview(data);
+        setError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : 'Unable to load platform overview.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token, profile?.role]);
 
   if (profile?.role !== 'platform_admin') {
     return null;

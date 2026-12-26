@@ -43,10 +43,15 @@ export default function StoreMembersPage() {
 
   useEffect(() => {
     if (!token || !activeStore || !canView) {
-      setLoading(false);
       return;
     }
-    void loadMembers(activeStore.storeId, token);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return loadMembers(activeStore.storeId, token);
+    });
+    return () => {
+      active = false;
+    };
   }, [token, activeStore, canView, loadMembers]);
 
   if (!activeStore) return null;

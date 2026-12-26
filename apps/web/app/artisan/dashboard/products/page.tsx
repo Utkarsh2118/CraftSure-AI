@@ -108,7 +108,13 @@ export default function ArtisanProductsPage() {
 
   useEffect(() => {
     if (!token) return;
-    void loadStudioProducts(token);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return loadStudioProducts(token);
+    });
+    return () => {
+      active = false;
+    };
   }, [token, loadStudioProducts]);
 
   const openCreateForm = () => {

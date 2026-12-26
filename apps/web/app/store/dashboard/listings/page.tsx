@@ -59,7 +59,13 @@ export default function StoreListingsPage() {
 
   useEffect(() => {
     if (!token || !activeStore) return;
-    void loadData(activeStore.storeId, token, canEdit);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return loadData(activeStore.storeId, token, canEdit);
+    });
+    return () => {
+      active = false;
+    };
   }, [token, activeStore, canEdit, loadData]);
 
   if (!activeStore) return null;

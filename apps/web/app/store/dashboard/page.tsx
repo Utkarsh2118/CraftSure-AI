@@ -51,7 +51,13 @@ export default function StoreOverviewPage() {
 
   useEffect(() => {
     if (!token || !activeStore) return;
-    void loadOverview(activeStore.storeId, token);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return loadOverview(activeStore.storeId, token);
+    });
+    return () => {
+      active = false;
+    };
   }, [token, activeStore, loadOverview]);
 
   if (!activeStore) return null;

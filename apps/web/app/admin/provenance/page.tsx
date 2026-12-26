@@ -55,7 +55,13 @@ export default function AdminProvenancePage() {
   }, [token, profile?.role, page, statusFilter]);
 
   useEffect(() => {
-    void loadCertificates();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return loadCertificates();
+    });
+    return () => {
+      active = false;
+    };
   }, [loadCertificates]);
 
   if (profile?.role !== 'platform_admin') {

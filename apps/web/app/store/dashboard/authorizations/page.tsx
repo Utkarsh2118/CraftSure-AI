@@ -38,10 +38,15 @@ export default function StoreAuthorizationsPage() {
 
   useEffect(() => {
     if (!token || !activeStore || !canView) {
-      setLoading(false);
       return;
     }
-    void loadAuthorizations(activeStore.storeId, token);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return loadAuthorizations(activeStore.storeId, token);
+    });
+    return () => {
+      active = false;
+    };
   }, [token, activeStore, canView, loadAuthorizations]);
 
   if (!activeStore) return null;

@@ -66,7 +66,13 @@ export default function AdminOrdersPage() {
   }, [token, profile?.role, statusFilter]);
 
   useEffect(() => {
-    void loadOrders();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return loadOrders();
+    });
+    return () => {
+      active = false;
+    };
   }, [loadOrders]);
 
   if (profile?.role !== 'platform_admin') {

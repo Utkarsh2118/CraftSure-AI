@@ -40,7 +40,13 @@ export default function AdminSettingsPage() {
   }, [token, profile?.role]);
 
   useEffect(() => {
-    void loadStatus();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return loadStatus();
+    });
+    return () => {
+      active = false;
+    };
   }, [loadStatus]);
 
   if (profile?.role !== 'platform_admin') {

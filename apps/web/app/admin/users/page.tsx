@@ -80,7 +80,13 @@ export default function AdminUsersPage() {
   }, [token, profile?.role, page, roleFilter, appliedQuery]);
 
   useEffect(() => {
-    void loadUsers();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return loadUsers();
+    });
+    return () => {
+      active = false;
+    };
   }, [loadUsers]);
 
   if (profile?.role !== 'platform_admin') {

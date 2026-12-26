@@ -120,7 +120,13 @@ export default function ArtisanDashboardPage() {
     if (!token || !activeArtisanProfile || activeArtisanProfile.approvalStatus !== 'approved') {
       return;
     }
-    void loadOverviewData(token);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return loadOverviewData(token);
+    });
+    return () => {
+      active = false;
+    };
   }, [token, activeArtisanProfile, loadOverviewData]);
 
   if (isCheckingStandalone) {

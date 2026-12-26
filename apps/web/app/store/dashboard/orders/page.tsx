@@ -46,7 +46,13 @@ export default function StoreOrdersPage() {
 
   useEffect(() => {
     if (!token || !activeStore) return;
-    void loadOrders(activeStore.storeId, token);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return loadOrders(activeStore.storeId, token);
+    });
+    return () => {
+      active = false;
+    };
   }, [token, activeStore, loadOrders]);
 
   if (!activeStore) return null;

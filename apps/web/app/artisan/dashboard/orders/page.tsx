@@ -76,7 +76,13 @@ export default function ArtisanOrdersPage() {
 
   useEffect(() => {
     if (!token) return;
-    void loadOrders(token, page, statusFilter);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return loadOrders(token, page, statusFilter);
+    });
+    return () => {
+      active = false;
+    };
   }, [token, page, statusFilter, loadOrders]);
 
   const toggleExpanded = (orderId: string) => {

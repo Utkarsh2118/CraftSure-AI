@@ -64,7 +64,13 @@ export default function AdminArtisansPage() {
   }, [token, profile?.role]);
 
   useEffect(() => {
-    void loadArtisans();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return loadArtisans();
+    });
+    return () => {
+      active = false;
+    };
   }, [loadArtisans]);
 
   if (profile?.role !== 'platform_admin') {

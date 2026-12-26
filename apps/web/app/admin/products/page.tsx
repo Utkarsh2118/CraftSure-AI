@@ -43,7 +43,13 @@ export default function AdminProductsPage() {
   }, [token, profile?.role, statusFilter]);
 
   useEffect(() => {
-    void loadProducts();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return loadProducts();
+    });
+    return () => {
+      active = false;
+    };
   }, [loadProducts]);
 
   if (profile?.role !== 'platform_admin') {

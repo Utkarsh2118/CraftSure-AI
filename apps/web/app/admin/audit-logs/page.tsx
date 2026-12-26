@@ -69,7 +69,13 @@ export default function AdminAuditLogsPage() {
   }, [token, profile?.role, page, entityFilter, appliedQuery]);
 
   useEffect(() => {
-    void loadLogs();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return loadLogs();
+    });
+    return () => {
+      active = false;
+    };
   }, [loadLogs]);
 
   if (profile?.role !== 'platform_admin') {

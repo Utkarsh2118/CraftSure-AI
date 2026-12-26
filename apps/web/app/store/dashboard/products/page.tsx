@@ -60,7 +60,13 @@ export default function StoreProductsPage() {
 
   useEffect(() => {
     if (!token || !activeStore) return;
-    void loadProducts(activeStore.storeId, token);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return loadProducts(activeStore.storeId, token);
+    });
+    return () => {
+      active = false;
+    };
   }, [token, activeStore, loadProducts]);
 
   if (!activeStore) return null;

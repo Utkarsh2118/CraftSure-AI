@@ -64,7 +64,13 @@ export default function ArtisanAnalyticsPage() {
 
   useEffect(() => {
     if (!token) return;
-    void loadAnalytics(token);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return loadAnalytics(token);
+    });
+    return () => {
+      active = false;
+    };
   }, [token, loadAnalytics]);
 
   if (loading) {

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { AlertTriangle, Lock } from 'lucide-react';
@@ -18,11 +18,11 @@ export default function PlatformAdminLayout({
   const router = useRouter();
   const pathname = usePathname();
   const { user, profile, isLoading: authLoading, profileError, refreshProfile } = useAuth();
-  const [hasMounted, setHasMounted] = useState(false);
-
-  useEffect(() => {
-    setHasMounted(true);
-  }, []);
+  const hasMounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
 
   useEffect(() => {
     if (!hasMounted || authLoading) return;

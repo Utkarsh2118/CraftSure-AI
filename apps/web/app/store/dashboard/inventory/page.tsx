@@ -51,7 +51,13 @@ export default function StoreInventoryPage() {
 
   useEffect(() => {
     if (!token || !activeStore) return;
-    void loadListings(activeStore.storeId, token);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return loadListings(activeStore.storeId, token);
+    });
+    return () => {
+      active = false;
+    };
   }, [token, activeStore, loadListings]);
 
   if (!activeStore) return null;
