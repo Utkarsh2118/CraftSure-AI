@@ -156,4 +156,23 @@ describe('ProductActions (apps/web/features/products/ProductActions)', () => {
     expect(mockPush).not.toHaveBeenCalled();
     expect(screen.getByRole('alert')).toHaveTextContent(NON_BUYER_CART_MESSAGE);
   });
+
+  it('uses defined brand design tokens instead of undefined --color-primary tokens', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const css = fs.readFileSync(
+      path.resolve(process.cwd(), 'features/products/ProductActions.module.css'),
+      'utf8',
+    );
+    const tsx = fs.readFileSync(
+      path.resolve(process.cwd(), 'features/products/ProductActions.tsx'),
+      'utf8',
+    );
+
+    expect(css).toContain('var(--color-brand)');
+    expect(css).toContain('var(--color-brand-dark)');
+    expect(css).not.toContain('--color-primary');
+    expect(tsx).toContain('var(--color-brand)');
+    expect(tsx).not.toContain('--color-primary');
+  });
 });

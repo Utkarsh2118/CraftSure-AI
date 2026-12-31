@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { AlertTriangle, ArrowRight } from 'lucide-react';
@@ -20,6 +20,11 @@ export default function ArtisanDashboardLayout({
   const router = useRouter();
   const pathname = usePathname();
   const { user, profile, token, isLoading: authLoading, profileError, refreshProfile } = useAuth();
+  const hasMounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
 
   const [verifiedProfile, setVerifiedProfile] = useState<ArtisanProfile | null>(null);
   const [checkedToken, setCheckedToken] = useState<string | null>(null);
@@ -38,7 +43,7 @@ export default function ArtisanDashboardLayout({
   }, [token, refreshProfile]);
 
   useEffect(() => {
-    if (authLoading) return;
+    if (!hasMounted || authLoading) return;
 
     if (!user) {
       const safeReturn = sanitizeReturnUrl(pathname) ?? '/artisan/dashboard';
@@ -82,9 +87,9 @@ export default function ArtisanDashboardLayout({
     return () => {
       mounted = false;
     };
-  }, [authLoading, user, token, profile, router, pathname]);
+  }, [hasMounted, authLoading, user, token, profile, router, pathname]);
 
-  if (authLoading || isCheckingStatus) {
+  if (!hasMounted || authLoading || isCheckingStatus) {
     return (
       <main id="main-content" className="container" style={{ padding: '64px 24px' }}>
         <div style={{ maxWidth: 680, margin: '0 auto', display: 'grid', gap: 16 }}>

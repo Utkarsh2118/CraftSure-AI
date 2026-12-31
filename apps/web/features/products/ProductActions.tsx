@@ -74,7 +74,7 @@ export function ProductActions({ product }: ProductActionsProps) {
         className={styles.wishlistBtn}
         onClick={() => toggleWishlist(product.id)}
         aria-label={isWishlisted ? 'Remove from wishlist' : 'Save to wishlist'}
-        style={{ color: isWishlisted ? 'var(--color-primary)' : undefined }}
+        style={{ color: isWishlisted ? 'var(--color-brand)' : undefined }}
       >
         <Heart size={20} fill={isWishlisted ? 'currentColor' : 'none'} aria-hidden="true" />
       </button>
