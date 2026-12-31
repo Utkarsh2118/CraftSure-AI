@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, act, cleanup, fireEvent } from '@testing-library/react';
+import { renderToString } from 'react-dom/server';
 import userEvent from '@testing-library/user-event';
 import React from 'react';
 import CheckoutPage from './page';
@@ -447,5 +448,36 @@ describe('CheckoutPage Email OTP & Payment Security (apps/web/app/checkout/page)
     );
     expect(await screen.findByText(/order confirmed!/i)).toBeInTheDocument();
     expect(useCartStore.getState().items).toHaveLength(0);
+  });
+
+  it('produces identical initial markup between SSR (isLoading=false) and client hydration (isLoading=true)', () => {
+    const baseAuth = {
+      user: null,
+      session: null,
+      profile: null,
+      artisanProfile: null,
+      token: null,
+      profileError: null,
+      isAuthenticated: false,
+      syncSessionProfile: vi.fn(),
+      refreshProfile: vi.fn(),
+      signInWithGoogle: vi.fn(),
+      signOut: vi.fn(),
+    };
+
+    vi.spyOn(AuthContextModule, 'useAuth').mockReturnValueOnce({
+      ...baseAuth,
+      isLoading: false,
+    });
+    const ssrHtml = renderToString(<CheckoutPage />);
+
+    vi.spyOn(AuthContextModule, 'useAuth').mockReturnValueOnce({
+      ...baseAuth,
+      isLoading: true,
+    });
+    const clientInitialHtml = renderToString(<CheckoutPage />);
+
+    expect(ssrHtml).toBe(clientInitialHtml);
+    expect(ssrHtml).toContain('Verifying your buyer session...');
   });
 });

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { ShieldCheck, CheckCircle2, ArrowRight, AlertCircle } from 'lucide-react';
 import { Header } from '@/components/layout/Header/Header';
@@ -60,6 +60,11 @@ function loadRazorpayScript(): Promise<boolean> {
 
 export default function CheckoutPage() {
   const { token, isAuthenticated, isLoading, profile } = useAuth();
+  const hasMounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
   const items = useCartStore((state) => state.items);
   const subtotalPaise = useCartStore((state) => state.subtotalPaise());
   const deliveryPaise = useCartStore((state) => state.deliveryPaise());
@@ -465,7 +470,7 @@ export default function CheckoutPage() {
                 <ArrowRight size={16} aria-hidden="true" />
               </Link>
             </div>
-          ) : isLoading ? (
+          ) : !hasMounted || isLoading ? (
             <div style={{ textAlign: 'center', padding: '4rem 1rem' }}>
               <p style={{ color: 'var(--color-text-secondary)' }}>
                 Verifying your buyer session...
