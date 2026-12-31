@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { AlertTriangle, ArrowRight, Store } from 'lucide-react';
@@ -19,6 +19,11 @@ export default function StoreDashboardLayout({
   const router = useRouter();
   const pathname = usePathname();
   const { user, profile, token, isLoading: authLoading, profileError, refreshProfile } = useAuth();
+  const hasMounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
 
   const [stores, setStores] = useState<StoreMembershipSummary[]>([]);
   const [selectedStoreId, setSelectedStoreId] = useState<string | null>(null);
@@ -50,7 +55,7 @@ export default function StoreDashboardLayout({
   }, []);
 
   useEffect(() => {
-    if (authLoading) return;
+    if (!hasMounted || authLoading) return;
 
     if (!user) {
       const safeReturn = sanitizeReturnUrl(pathname) ?? '/store/dashboard';
@@ -69,9 +74,9 @@ export default function StoreDashboardLayout({
     return () => {
       active = false;
     };
-  }, [authLoading, user, token, profile, isPlatformAdmin, router, pathname, loadMyStores]);
+  }, [hasMounted, authLoading, user, token, profile, isPlatformAdmin, router, pathname, loadMyStores]);
 
-  if (authLoading || isCheckingStores) {
+  if (!hasMounted || authLoading || isCheckingStores) {
     return (
       <main id="main-content" className="container" style={{ padding: '64px 24px' }}>
         <div style={{ maxWidth: 680, margin: '0 auto', display: 'grid', gap: 16 }}>
