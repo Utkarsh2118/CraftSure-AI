@@ -30,6 +30,10 @@
   --color-brand-hover: #315b42;
   --color-brand-light: #edf3eb;
 
+  /* Backward-compatible primary aliases */
+  --color-primary: var(--color-brand);
+  --color-primary-hover: var(--color-brand-dark);
+
   /* Accent — Muted Terracotta (secondary actions, highlights) */
   --color-accent: #a66a4c;
   --color-accent-dark: #8c5439;

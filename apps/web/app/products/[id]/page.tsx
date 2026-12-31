@@ -2,12 +2,15 @@
 
 import { useEffect, useState, useCallback } from 'react';
 import { useParams } from 'next/navigation';
+import Image from 'next/image';
 import Link from 'next/link';
 import { ShieldCheck, MapPin, Award } from 'lucide-react';
 import { Header } from '@/components/layout/Header/Header';
 import { Badge } from '@/components/ui/Badge/Badge';
 import { api, type ProductProvenanceData } from '@/lib/api/client';
+import { withColdStartRetry } from '@/lib/api/coldStart';
 import { formatPaise } from '@/lib/utils/currency';
+import { isOptimizedImageUrl } from '@/lib/utils/images';
 import type { Product } from '@craftsure/shared-types';
 import { ProductActions } from './ProductActions';
 import styles from './page.module.css';
@@ -19,6 +22,7 @@ export default function ProductDetailPage() {
   const [product, setProduct] = useState<Product | null>(null);
   const [provenance, setProvenance] = useState<ProductProvenanceData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [isSlowLoading, setIsSlowLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const loadProduct = useCallback(async () => {
@@ -27,12 +31,17 @@ export default function ProductDetailPage() {
       return;
     }
     setIsLoading(true);
+    setIsSlowLoading(false);
     setErrorMessage(null);
     try {
-      const [fetched, provData] = await Promise.all([
-        api.getProduct(productId),
-        api.getProductProvenance(productId).catch(() => null),
-      ]);
+      const [fetched, provData] = await withColdStartRetry(
+        () =>
+          Promise.all([
+            api.getProduct(productId),
+            api.getProductProvenance(productId).catch(() => null),
+          ]),
+        { onSlow: () => setIsSlowLoading(true) },
+      );
       setProduct(fetched);
       setProvenance(provData);
     } catch (err) {
@@ -40,6 +49,7 @@ export default function ProductDetailPage() {
         err instanceof Error ? err.message : 'Failed to load product details from the server.',
       );
     } finally {
+      setIsSlowLoading(false);
       setIsLoading(false);
     }
   }, [productId]);
@@ -52,10 +62,14 @@ export default function ProductDetailPage() {
         return;
       }
       try {
-        const [fetched, provData] = await Promise.all([
-          api.getProduct(productId),
-          api.getProductProvenance(productId).catch(() => null),
-        ]);
+        const [fetched, provData] = await withColdStartRetry(
+          () =>
+            Promise.all([
+              api.getProduct(productId),
+              api.getProductProvenance(productId).catch(() => null),
+            ]),
+          { onSlow: () => { if (active) setIsSlowLoading(true); } },
+        );
         if (!active) return;
         setProduct(fetched);
         setProvenance(provData);
@@ -66,7 +80,10 @@ export default function ProductDetailPage() {
           err instanceof Error ? err.message : 'Failed to load product details from the server.',
         );
       } finally {
-        if (active) setIsLoading(false);
+        if (active) {
+          setIsSlowLoading(false);
+          setIsLoading(false);
+        }
       }
     })();
     return () => {
@@ -79,8 +96,13 @@ export default function ProductDetailPage() {
       <>
         <Header />
         <main className={styles.main} id="main-content">
-          <div className="container" style={{ padding: '4rem 0', textAlign: 'center' }}>
+          <div className="container" style={{ padding: '4rem 0', textAlign: 'center' }} role="status">
             <p style={{ color: 'var(--color-text-secondary)' }}>Loading product details...</p>
+            {isSlowLoading && (
+              <p style={{ color: 'var(--color-text-secondary)', fontSize: '0.9rem', marginTop: '0.5rem' }}>
+                Waking up marketplace service… This may take a few seconds on first load.
+              </p>
+            )}
           </div>
         </main>
       </>
@@ -151,11 +173,15 @@ export default function ProductDetailPage() {
             <div className={styles.gallery}>
               <div className={styles.mainImageWrapper}>
                 {primaryImage && (
-                  <img
+                  <Image
                     src={primaryImage.url}
                     alt={primaryImage.altText}
+                    fill
+                    sizes="(max-width: 768px) 100vw, 50vw"
                     className={styles.mainImage}
                     data-product-thumbnail="true"
+                    priority
+                    unoptimized={!isOptimizedImageUrl(primaryImage.url)}
                   />
                 )}
               </div>

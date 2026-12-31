@@ -23,6 +23,9 @@ const inter = Inter({
 
 // ── Metadata ──────────────────────────────────────────────────────────────────
 export const metadata: Metadata = {
+  metadataBase: new URL(
+    process.env['NEXT_PUBLIC_SITE_URL']?.trim() || 'https://craft-sure-ai.vercel.app',
+  ),
   title: {
     default: 'CraftSure AI — Discover Authentic Uttar Pradesh Handicrafts & Handloom',
     template: '%s | CraftSure AI',

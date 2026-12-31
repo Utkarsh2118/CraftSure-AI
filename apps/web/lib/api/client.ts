@@ -553,7 +553,13 @@ export const api = {
     );
   },
 
-  async getProducts(params?: ProductFilterParams & { q?: string }): Promise<Product[]> {
+  async getProductsPage(
+    params?: ProductFilterParams & {
+      q?: string | undefined;
+      page?: number | undefined;
+      pageSize?: number | undefined;
+    },
+  ): Promise<PaginatedResponse<Product>> {
     const url = new URL(buildApiUrl('/products'));
     if (params?.district) url.searchParams.set('district', params.district);
     if (params?.category) url.searchParams.set('category', params.category);
@@ -561,13 +567,28 @@ export const api = {
     if (params?.q?.trim()) url.searchParams.set('q', params.q.trim());
     if (params?.giCertifiedOnly) url.searchParams.set('giCertifiedOnly', 'true');
     if (params?.sort) url.searchParams.set('sort', params.sort);
-    url.searchParams.set('pageSize', '50');
+    if (params?.page && params.page > 1) url.searchParams.set('page', String(params.page));
+    url.searchParams.set('pageSize', String(params?.pageSize ?? 24));
 
     const data = await fetchAuthenticated<PaginatedResponse<Product> | Product[]>(url.toString(), {
       timeoutMs: PUBLIC_CATALOGUE_TIMEOUT_MS,
       timeoutMessage: PUBLIC_CATALOGUE_TIMEOUT_MESSAGE,
     });
-    return Array.isArray(data) ? data : data.items;
+    if (Array.isArray(data)) {
+      return {
+        items: data,
+        total: data.length,
+        page: params?.page ?? 1,
+        pageSize: params?.pageSize ?? 24,
+        hasNextPage: false,
+      };
+    }
+    return data;
+  },
+
+  async getProducts(params?: ProductFilterParams & { q?: string }): Promise<Product[]> {
+    const page = await this.getProductsPage({ ...params, pageSize: 50 });
+    return page.items;
   },
 
   async getProduct(id: string): Promise<Product | null> {

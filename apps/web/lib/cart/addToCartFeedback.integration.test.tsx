@@ -212,7 +212,13 @@ describe('Add to Cart three-step animation integration', () => {
   it('cancels prepared flight when guest authorization fails on Browse and Saved', async () => {
     mockGuestAuth();
     vi.spyOn(api, 'getDistricts').mockResolvedValue([]);
-    vi.spyOn(api, 'getProducts').mockResolvedValue([sampleProduct]);
+    vi.spyOn(api, 'getProductsPage').mockResolvedValue({
+      items: [sampleProduct],
+      total: 1,
+      page: 1,
+      pageSize: 24,
+      hasNextPage: false,
+    });
 
     render(<BrowsePage />);
     const addBtn = await screen.findByRole('button', {
