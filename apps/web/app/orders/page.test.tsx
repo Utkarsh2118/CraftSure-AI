@@ -191,4 +191,44 @@ describe('Buyer Order History & Tracking (B5)', () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Cancel Order/i })).not.toBeInTheDocument();
   });
+
+  it('renders empty state Browse Marketplace CTA with defined primary token alias', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const globalsCss = fs.readFileSync(
+      path.resolve(process.cwd(), 'app/globals.css'),
+      'utf8',
+    );
+    expect(globalsCss).toContain('--color-primary: var(--color-brand);');
+    expect(globalsCss).toContain('--color-primary-hover: var(--color-brand-dark);');
+
+    vi.spyOn(AuthContextModule, 'useAuth').mockReturnValue({
+      user: { id: 'buyer-1', email: 'buyer@craftsure.ai' } as unknown as User,
+      session: null,
+      profile: {
+        id: 'buyer-1',
+        email: 'buyer@craftsure.ai',
+        role: 'buyer',
+        displayName: 'Ananya',
+      },
+      artisanProfile: null,
+      token: 'jwt-buyer-orders',
+      isLoading: false,
+      profileError: null,
+      isAuthenticated: true,
+      syncSessionProfile: vi.fn(),
+      refreshProfile: vi.fn(),
+      signInWithGoogle: vi.fn(),
+      signOut: vi.fn(),
+    });
+
+    vi.spyOn(api, 'getMyOrders').mockResolvedValue([]);
+
+    render(<BuyerOrdersPage />);
+
+    expect(await screen.findByText(/No Orders Yet/i)).toBeInTheDocument();
+    const cta = screen.getByRole('link', { name: /Browse Marketplace/i });
+    expect(cta).toHaveAttribute('href', '/browse');
+    expect(cta).toHaveStyle({ background: 'var(--color-primary)', color: '#fff' });
+  });
 });

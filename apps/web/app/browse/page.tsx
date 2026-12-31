@@ -2,12 +2,15 @@
 
 import { Suspense, useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'next/navigation';
+import Image from 'next/image';
 import Link from 'next/link';
 import { ShoppingBag, ShieldCheck, Check, Search } from 'lucide-react';
 import { Header } from '@/components/layout/Header/Header';
 import { Badge } from '@/components/ui/Badge/Badge';
 import { api } from '@/lib/api/client';
+import { withColdStartRetry } from '@/lib/api/coldStart';
 import { formatPaise } from '@/lib/utils/currency';
+import { isOptimizedImageUrl } from '@/lib/utils/images';
 import { useBuyerCartGuard } from '@/lib/auth/useBuyerCartGuard';
 import { useAddToCartFeedback } from '@/lib/cart/useAddToCartFeedback';
 import type { CraftCategory, District, Product } from '@craftsure/shared-types';
@@ -23,22 +26,61 @@ const CATEGORY_OPTIONS: { label: string; value: CraftCategory | 'all' }[] = [
   { label: 'Natural Fibre', value: 'natural_fibre' },
 ];
 
+const BROWSE_PAGE_SIZE = 24;
+
 function BrowseContent() {
   const searchParams = useSearchParams();
   const initialDistrict = searchParams.get('district') ?? 'all';
   const initialCraft = searchParams.get('craft') ?? '';
   const initialCategory = (searchParams.get('category') as CraftCategory) ?? 'all';
+  const initialQuery = searchParams.get('q') ?? '';
+  const initialGiOnly = searchParams.get('giCertifiedOnly') === 'true';
+  const initialSort = searchParams.get('sort') ?? 'latest';
+  const parsedPage = Number.parseInt(searchParams.get('page') ?? '1', 10);
+  const initialPage = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
 
   const [selectedDistrict, setSelectedDistrict] = useState(initialDistrict);
   const [selectedCategory, setSelectedCategory] = useState<CraftCategory | 'all'>(initialCategory);
-  const [giOnly, setGiOnly] = useState(false);
-  const [sortOption, setSortOption] = useState('latest');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [giOnly, setGiOnly] = useState(initialGiOnly);
+  const [sortOption, setSortOption] = useState(initialSort);
+  const [searchQuery, setSearchQuery] = useState(initialQuery);
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState(initialQuery);
+  const [page, setPage] = useState(initialPage);
+  const [totalProducts, setTotalProducts] = useState(0);
+  const [hasNextPage, setHasNextPage] = useState(false);
 
   const [districts, setDistricts] = useState<District[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [isSlowLoading, setIsSlowLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearchQuery((prev) => {
+        if (prev !== searchQuery) {
+          setPage(1);
+        }
+        return searchQuery;
+      });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams();
+    if (selectedDistrict !== 'all') params.set('district', selectedDistrict);
+    if (selectedCategory !== 'all') params.set('category', selectedCategory);
+    if (initialCraft) params.set('craft', initialCraft);
+    if (debouncedSearchQuery.trim()) params.set('q', debouncedSearchQuery.trim());
+    if (giOnly) params.set('giCertifiedOnly', 'true');
+    if (sortOption !== 'latest') params.set('sort', sortOption);
+    if (page > 1) params.set('page', String(page));
+    const qs = params.toString();
+    const nextUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+    window.history.replaceState(null, '', nextUrl);
+  }, [selectedDistrict, selectedCategory, initialCraft, debouncedSearchQuery, giOnly, sortOption, page]);
 
   const { attemptAddToCart, cartNotice, clearCartNotice } = useBuyerCartGuard();
   const { executeAddWithFeedback, isProductAdded } = useAddToCartFeedback();
@@ -69,43 +111,61 @@ function BrowseContent() {
 
   const loadProducts = useCallback(async () => {
     setIsLoading(true);
+    setIsSlowLoading(false);
     setErrorMessage(null);
     if (districts.length === 0) {
       void loadDistricts();
     }
     try {
-      const data = await api.getProducts({
-        district: selectedDistrict === 'all' ? undefined : selectedDistrict,
-        category: selectedCategory === 'all' ? undefined : selectedCategory,
-        craft: initialCraft || undefined,
-        ...(searchQuery.trim() ? { q: searchQuery.trim() } : {}),
-        giCertifiedOnly: giOnly || undefined,
-        sort: sortOption as 'latest' | 'price_asc' | 'price_desc',
-      });
-      setProducts(data);
+      const res = await withColdStartRetry(
+        () =>
+          api.getProductsPage({
+            district: selectedDistrict === 'all' ? undefined : selectedDistrict,
+            category: selectedCategory === 'all' ? undefined : selectedCategory,
+            craft: initialCraft || undefined,
+            ...(debouncedSearchQuery.trim() ? { q: debouncedSearchQuery.trim() } : {}),
+            giCertifiedOnly: giOnly || undefined,
+            sort: sortOption as 'latest' | 'price_asc' | 'price_desc',
+            page,
+            pageSize: BROWSE_PAGE_SIZE,
+          }),
+        { onSlow: () => setIsSlowLoading(true) },
+      );
+      setProducts(res.items);
+      setTotalProducts(res.total);
+      setHasNextPage(res.hasNextPage);
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : 'Unable to load products from the catalogue.',
       );
     } finally {
+      setIsSlowLoading(false);
       setIsLoading(false);
     }
-  }, [selectedDistrict, selectedCategory, initialCraft, searchQuery, giOnly, sortOption, districts.length, loadDistricts]);
+  }, [selectedDistrict, selectedCategory, initialCraft, debouncedSearchQuery, giOnly, sortOption, page, districts.length, loadDistricts]);
 
   useEffect(() => {
     let active = true;
     void (async () => {
       try {
-        const data = await api.getProducts({
-          district: selectedDistrict === 'all' ? undefined : selectedDistrict,
-          category: selectedCategory === 'all' ? undefined : selectedCategory,
-          craft: initialCraft || undefined,
-          ...(searchQuery.trim() ? { q: searchQuery.trim() } : {}),
-          giCertifiedOnly: giOnly || undefined,
-          sort: sortOption as 'latest' | 'price_asc' | 'price_desc',
-        });
+        const res = await withColdStartRetry(
+          () =>
+            api.getProductsPage({
+              district: selectedDistrict === 'all' ? undefined : selectedDistrict,
+              category: selectedCategory === 'all' ? undefined : selectedCategory,
+              craft: initialCraft || undefined,
+              ...(debouncedSearchQuery.trim() ? { q: debouncedSearchQuery.trim() } : {}),
+              giCertifiedOnly: giOnly || undefined,
+              sort: sortOption as 'latest' | 'price_asc' | 'price_desc',
+              page,
+              pageSize: BROWSE_PAGE_SIZE,
+            }),
+          { onSlow: () => { if (active) setIsSlowLoading(true); } },
+        );
         if (!active) return;
-        setProducts(data);
+        setProducts(res.items);
+        setTotalProducts(res.total);
+        setHasNextPage(res.hasNextPage);
         setErrorMessage(null);
       } catch (err) {
         if (!active) return;
@@ -113,13 +173,16 @@ function BrowseContent() {
           err instanceof Error ? err.message : 'Unable to load products from the catalogue.',
         );
       } finally {
-        if (active) setIsLoading(false);
+        if (active) {
+          setIsSlowLoading(false);
+          setIsLoading(false);
+        }
       }
     })();
     return () => {
       active = false;
     };
-  }, [selectedDistrict, selectedCategory, initialCraft, searchQuery, giOnly, sortOption]);
+  }, [selectedDistrict, selectedCategory, initialCraft, debouncedSearchQuery, giOnly, sortOption, page]);
 
   const handleAddToCart = (product: Product, buttonElement: HTMLElement | null) => {
     executeAddWithFeedback(product.id, () => attemptAddToCart(product, 1), buttonElement);
@@ -130,6 +193,9 @@ function BrowseContent() {
     setSelectedCategory('all');
     setGiOnly(false);
     setSearchQuery('');
+    setDebouncedSearchQuery('');
+    setSortOption('latest');
+    setPage(1);
   };
 
   return (
@@ -299,8 +365,13 @@ function BrowseContent() {
               </button>
             </div>
           ) : isLoading ? (
-            <div style={{ padding: '3rem 0', textAlign: 'center', color: 'var(--color-text-secondary)' }}>
-              Loading live catalogue from CraftSure AI...
+            <div style={{ padding: '3rem 0', textAlign: 'center', color: 'var(--color-text-secondary)' }} role="status">
+              <p style={{ margin: 0 }}>Loading live catalogue from CraftSure AI...</p>
+              {isSlowLoading && (
+                <p style={{ marginTop: '0.5rem', fontSize: '0.9rem' }}>
+                  Waking up marketplace service… This may take a few seconds on first load.
+                </p>
+              )}
             </div>
           ) : products.length === 0 ? (
             <div style={{ padding: '3rem 1rem', textAlign: 'center' }}>
@@ -324,12 +395,14 @@ function BrowseContent() {
                 >
                   <div className={styles.imageWrapper}>
                     {product.images[0]?.url ? (
-                      <img
+                      <Image
                         src={product.images[0].url}
                         alt={product.images[0].altText}
+                        fill
+                        sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
                         className={styles.cardImage}
                         data-product-thumbnail="true"
-                        loading="lazy"
+                        unoptimized={!isOptimizedImageUrl(product.images[0].url)}
                       />
                     ) : null}
                     <div className={styles.badgeOverlay}>
@@ -371,6 +444,42 @@ function BrowseContent() {
                 );
               })}
             </div>
+          )}
+
+          {!isLoading && !errorMessage && (hasNextPage || page > 1) && (
+            <nav
+              aria-label="Catalogue pagination"
+              style={{
+                display: 'flex',
+                justifyContent: 'center',
+                alignItems: 'center',
+                gap: '1rem',
+                marginTop: '2rem',
+              }}
+            >
+              <button
+                type="button"
+                className={styles.clearButton}
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                Previous
+              </button>
+              <span style={{ fontSize: '0.9rem', color: 'var(--color-text-secondary)' }}>
+                Page {page}
+                {totalProducts > BROWSE_PAGE_SIZE
+                  ? ` of ${Math.ceil(totalProducts / BROWSE_PAGE_SIZE)}`
+                  : ''}
+              </span>
+              <button
+                type="button"
+                className={styles.clearButton}
+                disabled={!hasNextPage}
+                onClick={() => setPage((p) => p + 1)}
+              >
+                Next
+              </button>
+            </nav>
           )}
         </main>
       </div>

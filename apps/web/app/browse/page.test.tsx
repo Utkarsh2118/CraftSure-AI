@@ -65,7 +65,13 @@ describe('BrowsePage Live API Integration (apps/web/app/browse/page)', () => {
   });
 
   it('renders loading state and then live products from API', async () => {
-    vi.spyOn(api, 'getProducts').mockResolvedValueOnce([sampleProduct]);
+    vi.spyOn(api, 'getProductsPage').mockResolvedValueOnce({
+      items: [sampleProduct],
+      total: 1,
+      page: 1,
+      pageSize: 24,
+      hasNextPage: false,
+    });
 
     render(<BrowsePage />);
     expect(screen.getByText(/loading live catalogue/i)).toBeInTheDocument();
@@ -76,7 +82,13 @@ describe('BrowsePage Live API Integration (apps/web/app/browse/page)', () => {
   });
 
   it('renders empty state when API returns no matching products', async () => {
-    vi.spyOn(api, 'getProducts').mockResolvedValueOnce([]);
+    vi.spyOn(api, 'getProductsPage').mockResolvedValueOnce({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 24,
+      hasNextPage: false,
+    });
 
     render(<BrowsePage />);
 
@@ -87,9 +99,15 @@ describe('BrowsePage Live API Integration (apps/web/app/browse/page)', () => {
 
   it('renders error alert and retry button when API fails, then recovers on genuine retry', async () => {
     const getProductsSpy = vi
-      .spyOn(api, 'getProducts')
+      .spyOn(api, 'getProductsPage')
       .mockRejectedValueOnce(new Error('API unreachable'))
-      .mockResolvedValueOnce([sampleProduct]);
+      .mockResolvedValueOnce({
+        items: [sampleProduct],
+        total: 1,
+        page: 1,
+        pageSize: 24,
+        hasNextPage: false,
+      });
 
     const user = userEvent.setup();
     render(<BrowsePage />);
@@ -126,7 +144,13 @@ describe('BrowsePage Live API Integration (apps/web/app/browse/page)', () => {
       signInWithGoogle: vi.fn(),
       signOut: vi.fn(),
     });
-    vi.spyOn(api, 'getProducts').mockResolvedValueOnce([sampleProduct]);
+    vi.spyOn(api, 'getProductsPage').mockResolvedValueOnce({
+      items: [sampleProduct],
+      total: 1,
+      page: 1,
+      pageSize: 24,
+      hasNextPage: false,
+    });
 
     const user = userEvent.setup();
     render(<BrowsePage />);
@@ -158,7 +182,13 @@ describe('BrowsePage Live API Integration (apps/web/app/browse/page)', () => {
       signInWithGoogle: vi.fn(),
       signOut: vi.fn(),
     });
-    vi.spyOn(api, 'getProducts').mockResolvedValueOnce([sampleProduct]);
+    vi.spyOn(api, 'getProductsPage').mockResolvedValueOnce({
+      items: [sampleProduct],
+      total: 1,
+      page: 1,
+      pageSize: 24,
+      hasNextPage: false,
+    });
 
     const user = userEvent.setup();
     render(<BrowsePage />);
@@ -195,7 +225,13 @@ describe('BrowsePage Live API Integration (apps/web/app/browse/page)', () => {
       signInWithGoogle: vi.fn(),
       signOut: vi.fn(),
     });
-    vi.spyOn(api, 'getProducts').mockResolvedValueOnce([sampleProduct]);
+    vi.spyOn(api, 'getProductsPage').mockResolvedValueOnce({
+      items: [sampleProduct],
+      total: 1,
+      page: 1,
+      pageSize: 24,
+      hasNextPage: false,
+    });
 
     const user = userEvent.setup();
     render(<BrowsePage />);
@@ -208,5 +244,46 @@ describe('BrowsePage Live API Integration (apps/web/app/browse/page)', () => {
     expect(useCartStore.getState().items).toHaveLength(0);
     expect(mockPush).not.toHaveBeenCalled();
     expect(await screen.findByRole('alert')).toHaveTextContent(NON_BUYER_CART_MESSAGE);
+  });
+
+  it('supports pagination controls and 300ms debounced search with URL sync', async () => {
+    const pageSpy = vi
+      .spyOn(api, 'getProductsPage')
+      .mockResolvedValueOnce({
+        items: [sampleProduct],
+        total: 30,
+        page: 1,
+        pageSize: 24,
+        hasNextPage: true,
+      })
+      .mockResolvedValue({
+        items: [sampleProduct],
+        total: 30,
+        page: 2,
+        pageSize: 24,
+        hasNextPage: false,
+      });
+
+    const user = userEvent.setup();
+    render(<BrowsePage />);
+
+    expect(
+      await screen.findByRole('heading', { name: 'Live DB Banarasi Silk Saree' }),
+    ).toBeInTheDocument();
+
+    const nextBtn = screen.getByRole('button', { name: 'Next' });
+    await user.click(nextBtn);
+
+    expect(pageSpy).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2, pageSize: 24 }));
+    expect(window.location.search).toContain('page=2');
+
+    const searchInput = screen.getByPlaceholderText(/search crafts, materials/i);
+    await user.type(searchInput, 'brass');
+    await new Promise((r) => setTimeout(r, 350));
+
+    expect(pageSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ q: 'brass', page: 1 }),
+    );
+    expect(window.location.search).toContain('q=brass');
   });
 });

@@ -1,5 +1,6 @@
 'use client';
 
+import Image from 'next/image';
 import Link from 'next/link';
 import { Heart, ShoppingBag, ArrowRight, Trash2, Check } from 'lucide-react';
 import { Header } from '@/components/layout/Header/Header';
@@ -8,6 +9,7 @@ import { useBuyerCartGuard } from '@/lib/auth/useBuyerCartGuard';
 import { useAddToCartFeedback } from '@/lib/cart/useAddToCartFeedback';
 import { PRODUCTS } from '@/lib/data/catalogue';
 import { formatPaise } from '@/lib/utils/currency';
+import { isOptimizedImageUrl } from '@/lib/utils/images';
 import styles from './page.module.css';
 
 export default function SavedItemsPage() {
@@ -69,12 +71,17 @@ export default function SavedItemsPage() {
                   data-product-id={product.id}
                 >
                   <div className={styles.imageWrapper}>
-                    <img
-                      src={product.images[0]?.url}
-                      alt={product.images[0]?.altText ?? product.title}
-                      className={styles.image}
-                      data-product-thumbnail="true"
-                    />
+                    {product.images[0]?.url && (
+                      <Image
+                        src={product.images[0].url}
+                        alt={product.images[0]?.altText ?? product.title}
+                        fill
+                        sizes="(max-width: 768px) 100vw, 33vw"
+                        className={styles.image}
+                        data-product-thumbnail="true"
+                        unoptimized={!isOptimizedImageUrl(product.images[0].url)}
+                      />
+                    )}
                     <button
                       type="button"
                       className={styles.removeBtn}

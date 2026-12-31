@@ -1,5 +1,6 @@
 'use client';
 
+import Image from 'next/image';
 import Link from 'next/link';
 import { Trash2, ArrowRight, ShoppingBag } from 'lucide-react';
 import { Header } from '@/components/layout/Header/Header';
@@ -7,6 +8,7 @@ import { useCartStore } from '@/lib/store/cart';
 import { useAuth } from '@/lib/auth/AuthContext';
 import { BUYER_SIGN_IN_MESSAGE, NON_BUYER_CART_MESSAGE } from '@/lib/auth/useBuyerCartGuard';
 import { formatPaise } from '@/lib/utils/currency';
+import { isOptimizedImageUrl } from '@/lib/utils/images';
 import styles from './page.module.css';
 
 export default function CartPage() {
@@ -72,11 +74,16 @@ export default function CartPage() {
               <div className={styles.itemsList}>
                 {items.map(({ product, quantity }) => (
                   <div key={product.id} className={styles.cartItem}>
-                    <img
-                      src={product.images[0]?.url}
-                      alt={product.images[0]?.altText ?? product.title}
-                      className={styles.itemImage}
-                    />
+                    {product.images[0]?.url && (
+                      <Image
+                        src={product.images[0].url}
+                        alt={product.images[0]?.altText ?? product.title}
+                        width={130}
+                        height={130}
+                        className={styles.itemImage}
+                        unoptimized={!isOptimizedImageUrl(product.images[0].url)}
+                      />
+                    )}
                     <div className={styles.itemInfo}>
                       <span className={styles.itemArtisan}>{product.artisanShopName}</span>
                       <Link href={`/products/${product.id}`} className={styles.itemTitle}>

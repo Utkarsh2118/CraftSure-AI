@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useRef, type ChangeEvent, type CSSProperties, type DragEvent } from 'react';
+import Image from 'next/image';
 import Link from 'next/link';
 import {
   Sparkles,
@@ -18,6 +19,7 @@ import {
 import { Header } from '@/components/layout/Header/Header';
 import { Badge } from '@/components/ui/Badge/Badge';
 import { api } from '@/lib/api/client';
+import { withColdStartRetry } from '@/lib/api/coldStart';
 import { formatPaise } from '@/lib/utils/currency';
 import type { VisualSearchResponse } from '@craftsure/shared-types';
 import styles from './page.module.css';
@@ -27,6 +29,33 @@ const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const RING_RADIUS = 36;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
+const SAMPLE_CRAFT_IMAGES = [
+  {
+    label: 'Chikankari Kurta',
+    src: '/images/products/chikankari-kurta.jpg',
+    fileName: 'chikankari-kurta.jpg',
+    mimeType: 'image/jpeg' as const,
+  },
+  {
+    label: 'Banarasi Silk Saree',
+    src: '/images/products/banarasi-saree.jpg',
+    fileName: 'banarasi-saree.jpg',
+    mimeType: 'image/jpeg' as const,
+  },
+  {
+    label: 'Moradabad Brass Urn',
+    src: '/images/products/moradabad-brass-urn.jpg',
+    fileName: 'moradabad-brass-urn.jpg',
+    mimeType: 'image/jpeg' as const,
+  },
+  {
+    label: 'Gorakhpur Terracotta',
+    src: '/images/products/terracotta-elephant.jpg',
+    fileName: 'terracotta-elephant.jpg',
+    mimeType: 'image/jpeg' as const,
+  },
+] as const;
+
 export default function VisualSearchPage() {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
@@ -35,6 +64,7 @@ export default function VisualSearchPage() {
     mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
   } | null>(null);
   const [isSearching, setIsSearching] = useState<boolean>(false);
+  const [isSlowSearching, setIsSlowSearching] = useState<boolean>(false);
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [result, setResult] = useState<VisualSearchResponse | null>(null);
@@ -45,9 +75,12 @@ export default function VisualSearchPage() {
     mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
   }) => {
     setIsSearching(true);
+    setIsSlowSearching(false);
     setErrorMessage(null);
     try {
-      const response = await api.visualSearch(payload);
+      const response = await withColdStartRetry(() => api.visualSearch(payload), {
+        onSlow: () => setIsSlowSearching(true),
+      });
       setResult(response);
     } catch (err) {
       setResult(null);
@@ -57,7 +90,36 @@ export default function VisualSearchPage() {
           : 'Unable to reach the AI visual discovery service. Please try again.',
       );
     } finally {
+      setIsSlowSearching(false);
       setIsSearching(false);
+    }
+  };
+
+  const handleSampleSearch = async (sample: (typeof SAMPLE_CRAFT_IMAGES)[number]) => {
+    setErrorMessage(null);
+    setResult(null);
+    setPreviewUrl(sample.src);
+    setSelectedFileName(sample.fileName);
+    try {
+      const res = await fetch(sample.src);
+      if (!res.ok) throw new Error('Unable to load sample image.');
+      const blob = await res.blob();
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const raw = typeof reader.result === 'string' ? reader.result : '';
+          resolve(raw.includes(',') ? raw.split(',')[1] ?? '' : raw);
+        };
+        reader.onerror = () => reject(new Error('Failed to read sample image.'));
+        reader.readAsDataURL(blob);
+      });
+      const payload = { imageBase64: base64, mimeType: sample.mimeType };
+      setLastPayload(payload);
+      await runVisualSearch(payload);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Unable to load sample craft image.',
+      );
     }
   };
 
@@ -281,6 +343,41 @@ export default function VisualSearchPage() {
                   )}
                 </div>
               )}
+
+              <div style={{ marginTop: '1.25rem' }}>
+                <p style={{ fontSize: '0.85rem', fontWeight: 600, marginBottom: '0.5rem', color: 'var(--color-text-secondary)' }}>
+                  Or try a sample UP craft photograph:
+                </p>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '0.5rem' }}>
+                  {SAMPLE_CRAFT_IMAGES.map((sample) => (
+                    <button
+                      key={sample.src}
+                      type="button"
+                      onClick={() => void handleSampleSearch(sample)}
+                      disabled={isSearching}
+                      style={{
+                        border: '1px solid var(--color-border)',
+                        borderRadius: '8px',
+                        padding: '0.35rem',
+                        background: 'var(--color-surface)',
+                        cursor: isSearching ? 'not-allowed' : 'pointer',
+                        textAlign: 'center',
+                      }}
+                    >
+                      <Image
+                        src={sample.src}
+                        alt={sample.label}
+                        width={96}
+                        height={56}
+                        style={{ width: '100%', height: '56px', objectFit: 'cover', borderRadius: '6px', display: 'block' }}
+                      />
+                      <span style={{ display: 'block', marginTop: '0.3rem', fontSize: '0.72rem', fontWeight: 500, color: 'var(--color-text-primary)' }}>
+                        {sample.label}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
             </section>
 
             {/* ANALYSIS RESULTS PANEL */}
@@ -295,6 +392,22 @@ export default function VisualSearchPage() {
                 </div>
               </div>
 
+              <p
+                role="note"
+                style={{
+                  fontSize: '0.82rem',
+                  color: 'var(--color-text-secondary)',
+                  background: 'var(--color-surface-1)',
+                  border: '1px solid var(--color-border)',
+                  borderRadius: '8px',
+                  padding: '0.6rem 0.75rem',
+                  marginBottom: '1rem',
+                }}
+              >
+                AI visual similarity is a discovery aid only — it is not proof of authenticity,
+                artisan origin, or Geographical Indication (GI) certification.
+              </p>
+
               {isSearching ? (
                 <div className={styles.loadingCard} role="status" aria-live="polite">
                   <div className={styles.loadingSpinner} aria-hidden="true" />
@@ -302,6 +415,11 @@ export default function VisualSearchPage() {
                   <p className={styles.loadingText}>
                     Computing CLIP visual embedding and searching the FAISS craft heritage index...
                   </p>
+                  {isSlowSearching && (
+                    <p className={styles.loadingText} style={{ marginTop: '0.5rem', fontWeight: 500 }}>
+                      Waking up AI visual discovery service… This may take a few seconds on first run.
+                    </p>
+                  )}
                 </div>
               ) : errorMessage ? (
                 <div className={styles.errorCard} role="alert">
